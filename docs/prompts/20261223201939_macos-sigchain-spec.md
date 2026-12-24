@@ -18,3 +18,32 @@ FYI, we'll want this new version to be written completely from scratch in rust..
 ## Delegated PR monitoring prompt (GPT-6 Luna)
 
 Monitor the GitHub PR for spec/macos-sigchain-v2 in keys-pub/keys through completion using gh. Report the URL, head and all checks. Diagnose and fix any failures within this change's scope, commit and push fixes to that branch, and monitor the latest head again. Do not weaken or bypass checks, change repository settings, or merge. Report unrelated baseline or infrastructure failures with evidence before changing unrelated code. The delegation is already logged in docs/prompts.
+
+## Delegated CI follow-up (GPT-6 Luna)
+
+Please address the observed baseline CI failures in a separate commit on this branch. Keep all assertions about encoded bytes and signatures, using the repo's in-memory HTTP fixtures for dead or unstable endpoints and comparing dumps without allocator capacity. Use compatible Go and lint tool versions for CI. Fix the security job tooling if needed without disabling rules. Add a Rust conformance test job for docs/spec/conformance. Do not modify production crypto or suppress findings. Push and monitor all checks. I will log this prompt, so include the prompt file in your commit.
+
+## Delegated status check
+
+Please send an interim status on CI diagnostics and progress. My local specification update is already committed at 1f914f3 and will be included when you push.
+
+## Delegated commit confirmation
+
+The prompt log is complete. Include it in your commit and proceed.
+
+## Delegated test review
+
+In the new HTTP fixture callbacks, assert each exact expected URL so a routing regression still fails locally. Reuse the expected proof string with JSON encoding or existing testdata instead of duplicating long literals. Please use cargo test --locked in CI, check out before setup-go for the module cache, and avoid pinning the Go test matrix to an outdated patch unnecessarily.
+
+## Delegated security check repair
+
+I ran gosec v2.22.4 locally and confirmed three G304 findings in temporary output creation for Backup, SignFile and VerifyFile. Please fix those CI findings in a separate commit with exclusive randomly named mode-0600 temporary files in the destination directory, keeping rename, cleanup, Go module compatibility and all cryptographic processing intact. Include regression coverage for preserving preexisting .tmp siblings. I logged this prompt.
+
+## Follow-up on protocol scope
+
+Let's create a completely new cryptographic protocol spec which fixes all the issues with the current one.
+We don't need compatibility.
+
+## Delegated CI coordination
+
+The new protocol will be called Keys Protocol 1 with no legacy support. Keep the same conformance path and command, and call the job step "Test Keys protocol vectors". I am replacing the spec and vectors. Only stage your CI and Go changes and the prompts file. Keep monitoring after your push.

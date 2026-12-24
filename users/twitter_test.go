@@ -3,6 +3,7 @@ package users_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/keys-pub/keys"
@@ -171,6 +172,27 @@ func TestResultTwitterProxy(t *testing.T) {
 
 	err = scs.Save(sc)
 	require.NoError(t, err)
+
+	var tweet struct {
+		Data struct {
+			Text string `json:"text"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(testdata(t, "testdata/twitter/1222706272849391616.json"), &tweet))
+	cache, err := json.Marshal(map[string]interface{}{"user": map[string]interface{}{
+		"kid": kid, "name": "gabrlh", "service": "twitter", "seq": 1,
+		"url": "https://twitter.com/gabrlh/status/1222706272849391616", "status": "ok",
+		"verifiedAt": 1580350874625, "statement": tweet.Data.Text,
+	}})
+	require.NoError(t, err)
+	usrs.Client().SetProxy("", func(ctx context.Context, req *http.Request) http.ProxyResponse {
+		if strings.Contains(req.URL.Path, "/twitter/") {
+			require.Equal(t, "https://keys.pub/twitter/kex1e26rq9vrhjzyxhep0c5ly6rudq7m2cexjlkgknl2z4lqf8ga3uasz3s48m/gabrlh/1222706272849391616", req.URL.String())
+			return http.ProxyResponse{Body: []byte(tweet.Data.Text)}
+		}
+		require.Equal(t, "https://keys.pub/user/gabrlh@twitter", req.URL.String())
+		return http.ProxyResponse{Body: cache}
+	})
 
 	// KeysPub
 	keysPub := func(usr *user.User) services.Service { return services.KeysPub }

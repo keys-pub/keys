@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/davecgh/go-spew/spew"
 	"github.com/keys-pub/keys"
 	"github.com/keys-pub/keys/api"
 	"github.com/keys-pub/keys/tsutil"
@@ -39,7 +38,7 @@ func TestRSAMarshal(t *testing.T) {
 	require.NoError(t, err)
 	expected := testdata(t, "testdata/rsa.msgpack")
 
-	require.Equal(t, string(expected), spew.Sdump(b))
+	require.Equal(t, string(expected), dumpBytes(b))
 
 	b, err = json.MarshalIndent(key, "", "  ")
 	require.NoError(t, err)
@@ -59,7 +58,7 @@ func TestRSAMarshalPublic(t *testing.T) {
 
 	b, err := msgpack.Marshal(key)
 	require.NoError(t, err)
-	expected := `([]uint8) (len=399 cap=647) {
+	expected := `([]uint8) (len=399) {
  00000000  86 a2 69 64 d9 3e 72 73  61 31 6c 67 38 6c 68 7a  |..id.>rsa1lg8lhz|
  00000010  70 61 74 67 6d 61 6b 76  72 6b 7a 38 36 36 66 65  |patgmakvrkz866fe|
  00000020  68 77 36 34 6c 6b 64 74  6c 79 33 74 32 71 37 64  |hw64lkdtly3t2q7d|
@@ -87,7 +86,7 @@ func TestRSAMarshalPublic(t *testing.T) {
  00000180  73 6f 6d 65 20 74 65 73  74 20 6e 6f 74 65 73     |some test notes|
 }
 `
-	require.Equal(t, expected, spew.Sdump(b))
+	require.Equal(t, expected, dumpBytes(b))
 
 	b, err = json.MarshalIndent(key, "", "  ")
 	require.NoError(t, err)

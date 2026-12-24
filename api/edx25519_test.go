@@ -35,7 +35,7 @@ func TestEdX25519Marshal(t *testing.T) {
 
 	b, err = msgpack.Marshal(key)
 	require.NoError(t, err)
-	expected = `([]uint8) (len=239 cap=412) {
+	expected = `([]uint8) (len=239) {
  00000000  87 a2 69 64 d9 3e 6b 65  78 31 66 7a 6c 72 64 66  |..id.>kex1fzlrdf|
  00000010  79 34 77 6c 79 61 74 75  72 63 71 6b 66 71 39 32  |y4wlyaturcqkfq92|
  00000020  79 77 6a 37 6c 66 74 39  61 77 74 64 67 37 30 64  |ywj7lft9awtdg70d|
@@ -53,7 +53,7 @@ func TestEdX25519Marshal(t *testing.T) {
  000000e0  73 6f 6d 65 20 74 65 73  74 20 6e 6f 74 65 73     |some test notes|
 }
 `
-	require.Equal(t, expected, spew.Sdump(b))
+	require.Equal(t, expected, dumpBytes(b))
 }
 
 func TestEdX25519MarshalPublic(t *testing.T) {
@@ -66,7 +66,7 @@ func TestEdX25519MarshalPublic(t *testing.T) {
 
 	b, err := msgpack.Marshal(key)
 	require.NoError(t, err)
-	expected := `([]uint8) (len=168 cap=190) {
+	expected := `([]uint8) (len=168) {
  00000000  86 a2 69 64 d9 3e 6b 65  78 31 66 7a 6c 72 64 66  |..id.>kex1fzlrdf|
  00000010  79 34 77 6c 79 61 74 75  72 63 71 6b 66 71 39 32  |y4wlyaturcqkfq92|
  00000020  79 77 6a 37 6c 66 74 39  61 77 74 64 67 37 30 64  |ywj7lft9awtdg70d|
@@ -80,7 +80,7 @@ func TestEdX25519MarshalPublic(t *testing.T) {
  000000a0  73 74 20 6e 6f 74 65 73                           |st notes|
 }
 `
-	require.Equal(t, expected, spew.Sdump(b))
+	require.Equal(t, expected, dumpBytes(b))
 
 	b, err = json.MarshalIndent(key, "", "  ")
 	require.NoError(t, err)
@@ -93,4 +93,9 @@ func TestEdX25519MarshalPublic(t *testing.T) {
   "notes": "some test notes"
 }`
 	require.Equal(t, expected, string(b))
+}
+
+func dumpBytes(b []byte) string {
+	config := spew.ConfigState{Indent: " ", DisableCapacities: true}
+	return config.Sdump(b)
 }
