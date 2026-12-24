@@ -1,4 +1,4 @@
-# Keys for macOS and sigchain v2
+# Keys for macOS and Keys Protocol 1
 
 ## User request
 
@@ -55,3 +55,11 @@ The job log is available via gh api repos/keys-pub/keys/actions/jobs/15918999939
 ## Delegated final monitoring
 
 Monitor the latest Keys Protocol 1 head on PR #176 through completion, including the updated five Rust tests. Fix any remaining CI failures within scope without bypassing checks. I have logged this prompt.
+
+## Delegated final lint repair
+
+Latest head fe80843 has exactly two SA1006 findings per check-run annotations in users/github_test.go:93 and users/reddit_test.go:28. Please switch t.Logf(msg) to t.Log(msg), include the updated prompt log, and push now if you haven't yet. Watch the new head.
+
+## Delegated final head verification
+
+Please monitor the final prompt-log commit on PR #176 as well. I am committing the prompt log myself. Report the final checked head and conclusions without any more edits if green.
