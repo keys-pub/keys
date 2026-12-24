@@ -10,7 +10,7 @@
 
 Visit **[keys.pub](https://keys.pub)**.
 
-See the [macOS redesign and sigchain v2 proposal](docs/spec/README.md) for the draft specification and executable test vectors.
+See the [Keys Protocol 1 and macOS proposal](docs/spec/README.md) for the draft specification and executable test vectors.
 
 ## Repositories
 

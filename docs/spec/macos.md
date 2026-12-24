@@ -1,6 +1,6 @@
 # Keys for macOS
 
-**Draft product specification.** Build a new Rust core and a native Swift frontend. The first end-to-end task is to find a key by account, understand the evidence for it, and encrypt a file the recipient can open using existing Keys software. A user with a full key ID must also be able to work offline. The [protocol](sigchain-v2.md) stands on its own.
+**Draft product specification.** Build a new Rust core and a native Swift frontend. The first end-to-end task is to find a key by account, understand the evidence for it, and encrypt a file the recipient can open in the new app. A full root ID identifies a contact. To encrypt offline, the sender also needs a verified public history containing the recipient key. The [protocol](history.md) stands on its own.
 
 ## Released baseline and proposed scope
 
@@ -8,18 +8,18 @@ The reference is the [v0.2.4 macOS release](https://github.com/keys-pub/app/rele
 
 | Area and reference | Released behavior | Proposed first release |
 | --- | --- | --- |
-| [Keys](https://github.com/keys-pub/app/tree/v0.2.4/src/renderer/key) | Generate EdX25519 or X25519, label, search, import, export and remove. Link an account and inspect history. | Retain both key types and local workflows. Add explicit full-ID comparison, chain state and evidence details. Default to encrypted private exports. |
-| [Identity](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/user/sign.tsx) | GitHub, Twitter, Reddit and HTTPS posting flows. | Read legacy history separately. Start v2 publication with GitHub Gists and HTTPS. Show other providers as legacy until their ownership checks and posting limits have reviewed profiles. |
-| [Crypto](https://github.com/keys-pub/app/tree/v0.2.4/src/renderer/encrypt) | Text and files, multiple recipients, sender selection, include self and sign options, decrypt, sign and verify. | Retain these actions and existing Saltpack formats. Explicitly distinguish sender authentication, signed content and anonymous encryption. |
+| [Keys](https://github.com/keys-pub/app/tree/v0.2.4/src/renderer/key) | Generate EdX25519 or X25519, label, search, import, export and remove. Link an account and inspect history. | Create an identity with three independent keys. Show root, working keys, historical epochs and evidence. Rotate the working keys together. |
+| [Identity](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/user/sign.tsx) | GitHub, Twitter, Reddit and HTTPS posting flows. | Start with GitHub Gists and HTTPS. Other providers require reviewed publication and ownership rules. |
+| [Crypto](https://github.com/keys-pub/app/tree/v0.2.4/src/renderer/encrypt) | Text and files, multiple recipients, sender selection, include self and sign options, decrypt, sign and verify. | Retain the workflows with [new message formats](messages.md). Distinguish unsigned encryption, signed encryption and public signatures. |
 | [Secrets](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/secrets/edit.tsx) | Passwords, generator, notes, search, edit and removal. | Local encrypted passwords and notes. No secret contents in discovery requests, public statements or diagnostics. |
-| [Settings](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/settings/index.tsx) | General, Vault, Auth, FIDO2 and Debug. [Provisions](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/auth/provisions.tsx) include password, paper key and FIDO2. [Vault](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/vault/index.tsx) has opt-in sync and device enrollment. | Local unlock, lock policy, recovery and backup status. Defer legacy cloud sync, hardware provisioning and authenticator management to separate compatibility work. Omit raw database browsing. |
-| [Experimental routes](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/routes.tsx) | Wormhole is experimental. Channels is commented out. | Neither is a release dependency. No changes to the [Noise channel protocol](https://keys.pub/docs/specs/wormhole.html). |
+| [Settings](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/settings/index.tsx) | General, Vault, Auth, FIDO2 and Debug. [Provisions](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/auth/provisions.tsx) include password, paper key and FIDO2. [Vault](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/vault/index.tsx) has opt-in sync and device enrollment. | Local unlock, lock policy, recovery and backup status. Defer cloud sync, hardware provisioning and authenticator management. Omit raw database browsing. |
+| [Experimental routes](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/routes.tsx) | Wormhole is experimental. Channels is commented out. | Neither is a release dependency. Omit both. |
 
-The scope choices above are proposed staging decisions. The prior app must remain usable for unsupported data and devices. A new app must never strand a user by replacing an installation or changing a vault it cannot fully migrate.
+The new app has a separate identity, data container and network namespace. No key, message, vault, chain, trust record or service from the previous product is accepted. Never open or modify the old app’s data.
 
 ## Architecture and trust boundaries
 
-- **Rust** owns all application logic, key material, key conversions, vault state, migrations, network policy, proof checking, chain replay, signing and Saltpack operations. Implement the app afresh using established cryptographic libraries. The Go code supplies compatibility examples and test oracles only. No runtime Go daemon, Electron renderer or localhost control port.
+- **Rust** owns all application logic, key material, key rotation, vault state, restore, network policy, proof checking, chain replay, signing and encryption. Implement the app afresh using established cryptographic libraries. The old Go code is background material only. No runtime Go daemon, Electron renderer or localhost control port.
 - **Swift** owns native windows, menus, sheets, keyboard commands, file panels, VoiceOver labels, progress and OS authentication prompts. Use a narrow in-process binding. Swift receives typed view models, opaque session and operation handles, and explicitly requested plaintext for display. Never pass raw private keys to Swift for cryptographic operations. Treat user-entered secrets as transient and suppress restoration of sensitive views.
 - **Platform integration** uses [Keychain Services](https://developer.apple.com/documentation/security/keychain-services) for device-local protection with user-presence policy. Keep encrypted application data in an isolated app container. Expose only the platform operations needed to Rust. In-process boundaries improve ownership and testability. They do not isolate a compromised process.
 - **Untrusted sources** include the directory, proof locations, imported files, search strings and local cache contents. Treat a locked Mac, a lost backup, a stale index, malicious records and interrupted writes as design cases. An actively compromised OS, stolen unlocked session or an attacker controlling both signing key and service account exceeds these guarantees.
@@ -34,63 +34,50 @@ A preparation handle binds the exact key IDs, operation, input, selected mode, e
 
 ### Set up, lock and recover
 
-1. Start locked. Offer new local storage or an explicit import. Explain which device and recovery material can restore access. Require a tested recovery path before treating a backup as complete.
+1. Start locked. Offer new local storage or restoration of a new-format backup. Explain which device and recovery material can restore access. Require a tested recovery path before treating a backup as complete.
 2. Generate vault secrets with the OS random source. Use authenticated encryption for private records and bind record identity, type and schema to authentication. Keep key wrapping distinct from record encryption. No plaintext index of secrets. Reject unknown storage versions and authentication failures without overwriting data.
 3. Lock on command, screen lock, sleep, quit and configurable inactivity. Invalidate handles first. Cancel outstanding work, discard staged plaintext, clear sensitive views and release key material. Clear only an unchanged app-owned clipboard item after the selected timeout. Do not promise erasure of copies taken by other apps.
-4. Require fresh authorization for private export, recovery changes and destructive actions. A lost password cannot be reset by a directory operator. Show the consequences before any local reset. A paper recovery credential, a key seed and an encrypted vault backup are different objects.
+4. Require fresh authorization for private export, recovery changes and destructive actions. A lost password cannot be reset by a directory operator. Show the consequences before any local reset. Explain that the recovery secret and encrypted backup must be stored separately.
 5. Before release, specify and review the exact vault and portable backup formats, password derivation parameters, Keychain access controls, restore tests and failure recovery. Disable unsupported import and export variants until covered. The sigchain format is unsuitable for secret storage.
 
 **Pass condition.** Lock during decryption and unlock again. The old operation cannot deliver a result. A failed restore leaves the old store accessible and reports the specific missing credential or unsupported format without logging secrets.
 
-### Manage keys and migrate
+### Manage identities and rotate keys
 
-- Show a split view with local keys and explicit remote search. Each detail view presents full copyable ID, local label, key type, private material availability, backup state, pin, and a timeline of verified statements. Local labels confer no identity assurance.
-- Create `kex` by default. Offer `kbx` for encryption only. Disable signing, claims and revocation for `kbx` and public-only records. A newly generated key remains private to this device until explicit export or publication. Match [legacy EdX25519 conversion](../../edx25519.go) and [ID encoding](../../id.go) using compatibility vectors. Fail a conversion error. Never reinterpret signing bytes as an X25519 key.
-- Import public IDs and supported encrypted exports into a staging area. Recompute IDs from private material and reject mismatches. Show duplicates, type, provenance, skipped items and any change to a pinned name. A duplicate public import cannot replace a private key. Save only the reviewed selection atomically.
-- Migrate using user-selected exports, preserving original files and the old app's storage. Never read the old daemon's token, adopt an old trust badge, or publish on import. Compare IDs, verify a historical signature, decrypt a known file and test restore before advising removal of old data. Keep unsupported vault entries and hardware-bound credentials in the legacy app.
-- Distinguish removing a local key, revoking an identity, and retiring a key publicly. Before deleting the last private copy, explain loss of decryption and the ability to revoke. Local removal must leave public history and anti-rollback checkpoints intact.
+- Show local identities, pinned contacts and explicit remote search. Present the full copyable root ID, local label, active signing and encryption keys, backup status, observed head, witnesses and history timeline. A local label confers no authority.
+- Create a local identity by generating independent keys and signing the create frame. Keep the root separately protected and require fresh user presence for all root operations. Verify the private-to-public correspondence of every key and round-trip a private test message before use. No network request occurs on creation.
+- To exchange a local contact, export the full public history as ordered frames, each preceded by a two-byte big-endian frame length. Limit a bundle to 1,024 frames and 526,336 bytes. Require a complete replay starting at creation, no trailing bytes and independent full-ID comparison. Never replace a saved head with an older or conflicting bundle. The transport lengths carry no authority. Display “Local copy · freshness unknown.” A bare root ID cannot receive encrypted files.
+- To go public, preview all history including superseded claims. Obtain confirmation and publish through the [directory and witnesses](history.md#5-proposed-directory-contract). Record public status persistently. Do not downgrade a public contact to local-only after a failed refresh.
+- For routine rotation or suspected working-key exposure, generate a fresh pair, verify both locally and authorize the replacement with the root. Store replacement secrets and the pending frame durably before release. Block new use during the transition. On confirmation stop using the old signing secret, offer to retain old decryption secrets with an exposure warning and require an updated backup. Preserve old public epochs. An untrusted old key cannot authorize a replacement.
+- Treat removal from this Mac, withdrawal of an account claim and permanent retirement as separate actions. Explain loss of decryption and administrative authority before deleting the last private copy. Preserve anti-rollback checkpoints. Root loss without recovery requires a new identity. Suspected root compromise requires out-of-band notification and independent repinning. An old root cannot reliably vouch for its own replacement after compromise.
 
-**Pass condition.** Import a public key twice, then its secret, then a mismatched export. One usable private entry remains. Existing messages decrypt. No request was sent to a directory.
-
-#### Legacy export compatibility
-
-The Rust importer must recognize the following [Go export formats](../../api/encode.go) in an explicit legacy import flow. Cap the input at 1 MiB per key, decode one armored message and reject trailing objects. The brand selects the expected plaintext schema. It is outside the encrypted record, so validate the contents independently.
-
-| Armor brand | Authenticated plaintext |
-| --- | --- |
-| `KEY` | One [MessagePack key record](../../api/key.go). Check type, ID, public bytes and any private material for consistency. Keep labels and notes local. Reject duplicate fields and unsupported key types. Never restore a deleted entry silently. |
-| `EDX25519 KEY` | Exactly 64 bytes. Derive the Ed25519 public key from the first 32 seed bytes and compare with the final 32 before use. |
-| `X25519 KEY` | Exactly 32 private bytes. Derive the encryption-only public key and display the resulting `kbx` ID for confirmation. |
-
-For these legacy inputs only, follow [the password envelope](../../secretbox.go). The binary input is a 16-byte salt, a 24-byte nonce and the NaCl secretbox output including its 16-byte authenticator. Use the original UTF-8 password bytes with Argon2id, one pass, 65,536 KiB, four lanes and 32 output bytes. Authenticate before parsing plaintext. The old [export dialog](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/export/index.tsx) allowed an empty password. Require an explicit choice to import that case and treat it as unprotected. Never retry with an empty password after failure.
-
-Use [`TestDecodeOld`](../../api/encode_test.go) as a fixed compatibility case. The imported ID must match the fixture exactly. A wrong password or changed ciphertext must leave the key list and all existing pins unchanged.
+**Pass condition.** Rotate an identity. Its root pin stays unchanged. An old backup cannot roll back a more recent contact head. A file to the previous epoch opens only with the old recipient secret. Its signature identifies the historical signing key without implying it remains authorized.
 
 ### Find, verify and publish an identity
 
-Search locally as the user types. Send an exact lookup only on explicit request. Explain that lookup and proof checks reveal the queried identity to remote services. Present the ID before pinning. A changed key always requires a new explicit decision and comparison over an independent channel.
+Search locally as the user types. Send an exact lookup only on explicit request. Explain that lookup and proof checks reveal the queried identity to remote services. Present the ID before pinning. A changed root always requires a new explicit decision and comparison over an independent channel.
 
 | Evidence | What the UI should say | Allowed behavior |
 | --- | --- | --- |
-| Signature alone | “Signed by” and full ID | Inspect content without asserting account control |
-| Valid chain and current matching post | “Proof checked” with service, check time and observed head | Confirm and pin the selected ID. Recheck before a new name-based send. |
-| Offline, unavailable or incomplete | “Last checked” with time if known, and reason | Block name resolution. Allow deliberate offline selection by an independently known full ID, subject to known retirement and conflict blocks. |
+| Signature alone | “Signed by” and the signing public key | Inspect content without asserting account control |
+| Valid witnessed history and current matching post | “Proof checked” with service, check time and observed head | Confirm and pin the selected ID. Recheck before a new name-based send. |
+| Offline, unavailable or incomplete | “Last checked” with time if known, and reason | Block name resolution. Allow historical inspection. Only explicitly local contacts permit offline sends. |
 | Missing or changed proof, revoked claim | Show the precise failed check or revoke sequence | Remove name-based eligibility. Preserve historical attribution by key. |
 | Changed pin, rollback or fork | Show old and proposed IDs or heads side by side | Block automatic use and signing on conflicting history. Preserve both observations. |
 | Retired | Show terminal sequence | Historical verification and decryption only |
 
-Follow the [publication and verification steps](sigchain-v2.md#4-account-control). Review the name, destination, public history and permanence before signing. Show progress separately for directory append, proof posting and independent recheck. A disappeared post never silently frees an on-chain claim. When replacing a lost key, create a new identity and repeat verification. Possession of a new key gives no authority over the old one.
+Follow the [publication and verification steps](history.md#4-account-control). Review the name, destination, public history and permanence before signing. Show progress separately for directory append, proof posting and independent recheck. A disappeared post never silently frees an on-chain claim. When replacing a lost root, create a new identity and repeat verification. Possession of a new key gives no authority over the old one.
 
-**Pass condition.** With the example chain pinned at position 2, a server returning only position 1 cannot restore the HTTPS identity. At position 3, a Gist owned by a different login cannot enable sending by name. At 4, no proof restores eligibility.
+**Pass condition.** With the example chain pinned at position 3, returning position 2 cannot restore the HTTPS identity. At position 4 a Gist with a different owner cannot enable name-based sending. At 5 the same proof applies to the new epoch. At 6 no proof restores eligibility.
 
 ### Encrypt, decrypt, sign and verify
 
-- Keep [Saltpack](https://saltpack.org/) as the public message and file format. Write v2 for new messages. Read the supported v1 and v2 encryption and signing profiles, including legacy [stream signatures](../../saltpack/sign.go). Test armored text and binary files against the [Go package](../../saltpack/README.md). Sigchain version selection never changes Saltpack parsing.
-- For encryption, display all resolved IDs, remove duplicates by encryption key, and require at least one recipient. Expose anonymous encryption, authenticated encryption and signcryption as distinct modes. Including the sender adds a recipient and must be visible. Do not imply a publicly verifiable signature for ordinary authenticated encryption.
-- Sign with an explicitly selected private `kex`. Support attached and detached signatures. For detached verification select the original bytes separately. Preserve input bytes, including newline style. Show signer ID independently from any live identity evidence.
+- Use [Keys Protocol 1 messages](messages.md) for armored text and binary files. Reject foreign formats and unknown versions. Hash and sign the unmodified bytes.
+- For encryption, display all resolved IDs, remove duplicates by encryption key, and require at least one recipient. Offer signed encryption by default for a selected sender. Make unsigned encryption explicit. Including the sender adds a recipient and must be visible. Show no sender identity for an unsigned envelope.
+- Sign with the selected identity’s active content key. Support attached and detached signatures. For detached verification select the original bytes separately. Preserve input bytes, including newline style. Show signer ID independently from any live identity evidence.
 - Show progress and cancellation for large files. Validate final authentication and end-of-stream before presenting success, releasing plaintext or atomically publishing output. Never overwrite the source. Require a destination choice for collisions and ignore untrusted embedded paths. Use plain text display without executing or fetching embedded content.
 
-**Pass condition.** Round-trip text and files with the reference implementation in both directions. Include multiple recipients, anonymous sender, missing private key, altered final block, wrong detached file, cancellation, a full disk and destination collisions. Failures leave no published partial output.
+**Pass condition.** Round-trip text and files between independent implementations in both directions. Include multiple recipients, unsigned encryption, missing private key, altered final block, wrong detached file, cancellation, a full disk and destination collisions. Failures leave no published partial output.
 
 ### Secrets and settings
 
@@ -99,5 +86,5 @@ Create, edit, filter and delete passwords and notes while unlocked. Generate pas
 ## Release sequence
 
 1. Validate the byte format and trust states with [shared fixtures](conformance/vectors.json), a mock directory and mock proof hosts. Test offline and hostile responses before enabling public writes.
-2. Ship an internal local-only build for migration, restore, lock and Saltpack interoperability. Require keyboard and VoiceOver access to full IDs, errors and confirmations. Sign and notarize the macOS distribution and test an upgrade and interrupted migration.
-3. Enable v2 reads against a compatible test service. Enable publication only after review of writer recovery, checkpoint durability, provider behavior and the public API. Keep legacy data readable throughout. Separately evaluate sync, hardware tokens, additional providers and multi-device signing.
+2. Ship an internal local-only build for rotation, restore, lock and file interoperability. Require keyboard and VoiceOver access to full IDs, errors and confirmations. Sign and notarize the macOS distribution and test an upgrade and interrupted restore.
+3. Enable public reads against the new test service. Enable publication only after review of writer recovery, checkpoint durability, provider behavior and the public API. Separately evaluate sync, hardware tokens, additional providers and multi-device signing.

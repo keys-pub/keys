@@ -52,6 +52,6 @@ The new protocol will be called Keys Protocol 1 with no legacy support. Keep the
 
 The job log is available via gh api repos/keys-pub/keys/actions/jobs/159189999395/logs --allow-escape-sequences. golangci-lint-action@v2 reinstalls Go 1.27.5 after setup-go selected 1.24.13. Please ensure the linter uses the intended compatible Go version and rerun. Include the prompt log with this fix.
 
-## Delegated lint diagnosis
+## Delegated final monitoring
 
-The job log is available via gh api repos/keys-pub/keys/actions/jobs/159189999395/logs --allow-escape-sequences. golangci-lint-action@v2 reinstalls Go 1.27.5 after setup-go selected 1.24.13. Please ensure the linter uses the intended compatible Go version and rerun. Include the prompt log with this fix.
+Monitor the latest Keys Protocol 1 head on PR #176 through completion, including the updated five Rust tests. Fix any remaining CI failures within scope without bypassing checks. I have logged this prompt.
