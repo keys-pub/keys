@@ -52,6 +52,20 @@ A preparation handle binds the exact key IDs, operation, input, selected mode, e
 
 **Pass condition.** Import a public key twice, then its secret, then a mismatched export. One usable private entry remains. Existing messages decrypt. No request was sent to a directory.
 
+#### Legacy export compatibility
+
+The Rust importer must recognize the following [Go export formats](../../api/encode.go) in an explicit legacy import flow. Cap the input at 1 MiB per key, decode one armored message and reject trailing objects. The brand selects the expected plaintext schema. It is outside the encrypted record, so validate the contents independently.
+
+| Armor brand | Authenticated plaintext |
+| --- | --- |
+| `KEY` | One [MessagePack key record](../../api/key.go). Check type, ID, public bytes and any private material for consistency. Keep labels and notes local. Reject duplicate fields and unsupported key types. Never restore a deleted entry silently. |
+| `EDX25519 KEY` | Exactly 64 bytes. Derive the Ed25519 public key from the first 32 seed bytes and compare with the final 32 before use. |
+| `X25519 KEY` | Exactly 32 private bytes. Derive the encryption-only public key and display the resulting `kbx` ID for confirmation. |
+
+For these legacy inputs only, follow [the password envelope](../../secretbox.go). The binary input is a 16-byte salt, a 24-byte nonce and the NaCl secretbox output including its 16-byte authenticator. Use the original UTF-8 password bytes with Argon2id, one pass, 65,536 KiB, four lanes and 32 output bytes. Authenticate before parsing plaintext. The old [export dialog](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/export/index.tsx) allowed an empty password. Require an explicit choice to import that case and treat it as unprotected. Never retry with an empty password after failure.
+
+Use [`TestDecodeOld`](../../api/encode_test.go) as a fixed compatibility case. The imported ID must match the fixture exactly. A wrong password or changed ciphertext must leave the key list and all existing pins unchanged.
+
 ### Find, verify and publish an identity
 
 Search locally as the user types. Send an exact lookup only on explicit request. Explain that lookup and proof checks reveal the queried identity to remote services. Present the ID before pinning. A changed key always requires a new explicit decision and comparison over an independent channel.
