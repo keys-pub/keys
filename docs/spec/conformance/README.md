@@ -1,0 +1,62 @@
+# Keys Protocol 1 interoperability checks
+
+Run the Rust tests from the repository root with a current stable toolchain.
+
+```sh
+cargo test --locked --manifest-path docs/spec/conformance/Cargo.toml
+```
+
+[Swift and CryptoKit](fixtures.swift) produced the [binary examples in JSON](vectors.json). [Rust](vectors.rs) independently derives the public keys, checks the signatures and opens the envelopes using the locked crates. These programs use **public test secrets**. They exercise the wire profile and are unsuitable for handling real keys.
+
+## Reproduce on macOS 26 or newer
+
+Use a Swift toolchain with the macOS 26 SDK. Generate a second set in a temporary directory to keep the checked-in examples stable.
+
+```sh
+cd docs/spec/conformance
+tmp=$(mktemp -d)
+cp Cargo.toml Cargo.lock vectors.rs "$tmp/"
+swift fixtures.swift > "$tmp/vectors.json" &&
+  cargo test --locked --manifest-path "$tmp/Cargo.toml"
+```
+
+Signatures, encapsulations and ciphertexts vary. The identity and all seven history heads must stay the same. The JSON container uses standard padded Base64 for binary values. The sole text field, `message`, encodes `Hello, Keys!` followed by one LF, 13 UTF-8 bytes. The JSON is test data only.
+
+## Inputs and expected results
+
+Each decimal value n below means 32 repetitions of byte n. Use the raw seed for the indicated algorithm. Sort each administrator set by encoded public key before selecting slots.
+
+| Values | Role |
+| --- | --- |
+| 1–3, 4, 5 | Alice’s initial administrators, content signer and archive recipient |
+| 6–8, 9, 10 | Alice’s replacements in event 5 |
+| 11 | Witness signer |
+| 12, 13 | One-use X-Wing recipients for Bob and Alice respectively |
+| 14–16, 17, 18 | Bob’s administrators, content signer and archive recipient |
+| 19, 20 | Alice’s working keys after ordinary rotation |
+| 21, 22, 23, 24 | Witness challenge, Bob’s and Alice’s live challenges, archive handle |
+
+Alice’s permanent ID is `keys1qxwlfrrc77dxwv4jdmkyl7l2g52r3a8vcy7dhpu9plccsy0q4ljqlzrasn`. The delivery and witness examples use the state immediately after creation. Bob’s creation is `bobCreate`. The rest of Alice’s history illustrates subsequent changes.
+
+| Example | Bytes | Expected result |
+| --- | --- | --- |
+| `history`, `heads` | Frames of 9,861 / 6,704 / 6,701 / 6,714 / 15,717 / 9,861 / 6,693 bytes. Heads of 32 bytes. | Create, claim `example.org`, revoke 2, claim `alice` on GitHub, replace all keys and clear the claim, rotate working keys, retire. Every frame uses mask `03`. |
+| `witness` | 3,446 | One vote for Alice’s first head with challenge byte 21 repeated 32 times. Five distinct matching votes are required. |
+| `detached` | 5,431 | Alice signs the exact text in standalone mode. |
+| `offers` | 4,718 each | Bob and Alice each offer one key to Alice. |
+| `live` | 7,875 | Both one-use keys open the signed transfer. Neither archive key opens its corresponding slot. |
+| `archive` | 6,675 | Bob’s archive key opens a signed file. |
+
+The Rust suite also constructs each possible pair of recovery approvals, checks that duplicate or superseded approvals fail, and uses a callback that panics if a damaged frame reaches the decoder. It checks mismatched challenges, positions, heads and signature domains, enumerates all subsets of seven witnesses, and rejects incorrect wrap indices and truncated payloads.
+
+## Additional release tests
+
+The fixtures cover selected bytes and quorum arithmetic. The following require a complete implementation and integration environment.
+
+| Area | Required behavior |
+| --- | --- |
+| [History](../history.md) | Reject correctly signed invalid transitions, repeated key components, wrong predecessor, stale approvals and events after retirement. Preserve the prior checkpoint on failure. |
+| [Witnesses](../witnesses.md) | Continue with the directory and two operators down. Block with three operators down. Reject duplicate votes, expired receipts and rollback. Relay partial writes after a crash and freeze on a verified fork. |
+| [Live delivery](../messages.md#live-delivery) | Reject changed epochs, swapped handles, concurrent replay and an unsolicited offer. Cancel on restart, lock or timeout. Verify secret deletion and absence from backups. No Archive fallback. |
+| [Envelope](../messages.md#envelope) | Exercise unsigned empty input, 32 recipients and lengths one byte below, at and above 1 MiB including the signed trailer. Reject changed slots, reordered chunks, trailing data and missing final tags without releasing partial output. |
+| [macOS](../macos.md) | Exercise a real two-device recovery, stale restore, key retention choices and a failed send during an outage. Verify what the user can see and recover after each failure. |

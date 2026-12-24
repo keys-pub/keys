@@ -1,282 +1,357 @@
-//! Executable examples for the proposal. No product code or network access.
-
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+//! Independent checks of the Swift fixtures, not a general-purpose protocol implementation.
+use base64::{engine::general_purpose::STANDARD, Engine};
 use bech32::{Bech32m, Hrp};
-use curve25519_dalek::edwards::CompressedEdwardsY;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use chacha20poly1305::{
+    aead::{Aead, Payload},
+    ChaCha20Poly1305, KeyInit,
+};
+use hpke::{
+    aead::AesGcm256, kdf::HkdfSha256, kem::XWingRejectNonContrib as Wing, Deserializable, Kem,
+    OpModeR, Serializable,
+};
+use ml_dsa::{Keypair, MlDsa65, Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const DOMAIN: &[u8] = b"keys.pub/history\0";
+type Public = VerifyingKey<MlDsa65>;
+type Roots = [Public; 3];
+const SIG: usize = 3309;
+const SLOT: usize = 1200;
 const VERSION: u8 = 1;
 
 fn fixtures() -> Value {
     serde_json::from_str(include_str!("vectors.json")).unwrap()
 }
-
 fn bytes(field: &Value) -> Vec<u8> {
-    hex::decode(field.as_str().unwrap()).unwrap()
+    STANDARD.decode(field.as_str().unwrap()).unwrap()
+}
+fn hash(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+fn input(role: &str, p: &[u8]) -> Vec<u8> {
+    [b"keys.pub/", role.as_bytes(), &[0], p].concat()
+}
+fn signing(n: u8) -> Public {
+    SigningKey::<MlDsa65>::from_seed(&[n; 32].into()).verifying_key()
+}
+fn roots(start: u8) -> Roots {
+    let mut keys = [signing(start), signing(start + 1), signing(start + 2)];
+    keys.sort_by_key(|k| k.encode());
+    keys
+}
+fn descriptor(keys: &Roots) -> Vec<u8> {
+    keys.iter().flat_map(|k| k.encode().to_vec()).collect()
+}
+fn identity(keys: &Roots) -> [u8; 32] {
+    hash(&input(
+        "identity",
+        &[&[VERSION][..], &descriptor(keys)].concat(),
+    ))
+}
+fn wing(n: u8) -> <Wing as Kem>::PrivateKey {
+    <Wing as Kem>::PrivateKey::from_bytes(&[n; 32]).unwrap()
+}
+fn working(n: u8) -> Vec<u8> {
+    [
+        signing(n).encode().as_slice(),
+        Wing::sk_to_pk(&wing(n + 1)).to_bytes().as_slice(),
+    ]
+    .concat()
+}
+fn verify(key: &Public, role: &str, p: &[u8], raw: &[u8]) -> bool {
+    Signature::<MlDsa65>::try_from(raw).is_ok_and(|sig| key.verify(&input(role, p), &sig).is_ok())
 }
 
-fn message(prefix: &[u8]) -> Vec<u8> {
-    [DOMAIN, prefix].concat()
-}
-
-fn valid_point(encoded: &[u8; 32]) -> bool {
-    CompressedEdwardsY(*encoded).decompress().is_some_and(|p| {
-        p.compress().as_bytes() == encoded && !p.is_small_order() && p.is_torsion_free()
-    })
-}
-
-// The only route to the decoder is through successful authentication.
+// The callback must never see the body on a failed check.
 fn receive<T>(
     frame: &[u8],
-    expected: Option<&[u8; 32]>,
+    id: &[u8; 32],
+    keys: &Roots,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Option<T> {
-    if !(138..=512).contains(&frame.len()) || frame[32] != VERSION {
+    if !(6693..=16384).contains(&frame.len()) || frame[..32] != *id || frame[32] != VERSION {
         return None;
     }
-    let id: &[u8; 32] = frame[..32].try_into().ok()?;
-    if expected.is_some_and(|key| key != id) || !valid_point(id) {
+    let (i, j) = match frame[33] {
+        3 => (0, 1),
+        5 => (0, 2),
+        6 => (1, 2),
+        _ => return None,
+    };
+    let (p, signatures) = frame.split_at(frame.len() - 2 * SIG);
+    if !verify(&keys[i], "history", p, &signatures[..SIG])
+        || !verify(&keys[j], "history", p, &signatures[SIG..])
+    {
         return None;
     }
-    let key = VerifyingKey::from_bytes(id).ok()?;
-    let (prefix, trailer) = frame.split_at(frame.len() - 64);
-    let sig = Signature::from_slice(trailer).ok()?;
-    if !valid_point(sig.r_bytes()) {
-        return None;
-    }
-    key.verify_strict(&message(prefix), &sig).ok()?;
-    Some(decode(&prefix[33..]))
+    Some(decode(&p[34..]))
 }
 
 #[test]
-fn reproduce_deterministic_chain() {
-    let data = fixtures();
-    let seed: [u8; 32] = std::array::from_fn(|i| i as u8);
-    let signer = SigningKey::from_bytes(&seed);
-    let key = signer.verifying_key().to_bytes();
-    let kid = bech32::encode::<Bech32m>(Hrp::parse("keys").unwrap(), &key).unwrap();
-    assert_eq!(bytes(&data["seed"]), seed);
-    assert_eq!(bytes(&data["domain"]), DOMAIN);
-    assert_eq!(bytes(&data["publicKey"]), key);
-    assert_eq!(data["kid"], kid);
-
-    let pair = |offset: u8| {
-        let seed = std::array::from_fn(|i| offset + i as u8);
-        let signing = SigningKey::from_bytes(&seed);
-        let private = std::array::from_fn(|i| offset + 32 + i as u8);
-        let encryption = curve25519_dalek::montgomery::MontgomeryPoint::mul_base_clamped(private);
-        [signing.verifying_key().to_bytes(), encryption.to_bytes()].concat()
-    };
+fn verify_history_and_recovery() {
+    let v = fixtures();
+    let mut keys = roots(1);
+    let id = identity(&keys);
+    assert_eq!(bytes(&v["identity"]), id);
+    let display = bech32::encode::<Bech32m>(Hrp::parse("keys").unwrap(), &id).unwrap();
+    assert_eq!(
+        display,
+        "keys1qxwlfrrc77dxwv4jdmkyl7l2g52r3a8vcy7dhpu9plccsy0q4ljqlzrasn"
+    );
+    let replacement = roots(6);
     let events = [
-        ("create", 5, pair(32)),
-        ("example.org@https", 2, b"example.org".to_vec()),
-        ("revoke 2", 3, 2u64.to_be_bytes().to_vec()),
-        ("alice@github", 1, (0..16).chain(*b"alice").collect()),
-        ("rotate", 6, pair(96)),
-        ("retire", 4, vec![]),
+        (5, working(4)),
+        (2, b"example.org".to_vec()),
+        (3, 2u64.to_be_bytes().to_vec()),
+        (1, (0..16).chain(*b"alice").collect()),
+        (7, [descriptor(&replacement), working(9)].concat()),
+        (6, working(19)),
+        (4, vec![]),
     ];
-    let chain = data["chain"].as_array().unwrap();
-    assert_eq!(chain.len(), events.len());
-    let mut prev = [0u8; 32];
-    for (i, (label, op, arg)) in events.into_iter().enumerate() {
-        let item = &chain[i];
-        let frame = bytes(&item["frame"]);
-        assert_eq!(item["event"], label);
-        let mut body = (i as u64 + 1).to_be_bytes().to_vec();
-        body.extend(prev);
-        body.push(op);
-        body.extend(arg);
-        let mut prefix = key.to_vec();
-        prefix.push(VERSION);
-        prefix.extend(&body);
-        let sig = signer.sign(&message(&prefix));
-        prefix.extend(sig.to_bytes());
-        assert_eq!(prefix, frame);
-        assert_eq!(receive(&frame, Some(&key), |b| b.to_vec()), Some(body));
-        prev = Sha256::digest(&frame).into();
-        assert_eq!(bytes(&item["sha256"]), prev);
-        if matches!(op, 1 | 2) {
-            assert_eq!(
-                item["proof"],
-                format!("keys.pub/1 {}", URL_SAFE_NO_PAD.encode(frame))
-            );
-        } else {
-            assert!(item.get("proof").is_none());
+    assert_eq!(v["history"].as_array().unwrap().len(), events.len());
+    let mut prev = [0; 32];
+    for (i, (op, arg)) in events.into_iter().enumerate() {
+        let f = bytes(&v["history"][i]);
+        if i == 5 {
+            assert!(receive(&f, &id, &roots(1), |_| ()).is_none());
+        }
+        receive(&f, &id, &keys, |b| {
+            assert_eq!(b[..8], (i as u64 + 1).to_be_bytes());
+            assert_eq!(b[8..40], prev);
+            assert_eq!(b[40], op);
+            assert_eq!(b[41..], arg);
+        })
+        .unwrap();
+        prev = hash(&input("head", &f[..f.len() - 2 * SIG]));
+        assert_eq!(bytes(&v["heads"][i]), prev);
+        if op == 7 {
+            keys = replacement.clone();
         }
     }
 }
 
 #[test]
-fn rejected_frames_never_reach_decoder() {
-    let data = fixtures();
-    let frame = bytes(&data["chain"][0]["frame"]);
-    let reject = |f: &[u8], expected| {
+fn any_two_current_admins_can_recover() {
+    let mut admins = [1, 2, 3].map(|n| SigningKey::<MlDsa65>::from_seed(&[n; 32].into()));
+    admins.sort_by_key(|k| k.verifying_key().encode());
+    let keys = roots(1);
+    let id = identity(&keys);
+    let recovery = bytes(&fixtures()["history"][4]);
+    let end = recovery.len() - 2 * SIG;
+    for (mask, lo, hi) in [(3, 0, 1), (5, 0, 2), (6, 1, 2)] {
+        // Alternative proposals at the same checkpoint. Only one can be published.
+        let mut f = recovery[..end].to_vec();
+        f[33] = mask;
+        let msg = input("history", &f);
+        for slot in [lo, hi] {
+            // Deterministic signing for test data only.
+            let sig: Signature<MlDsa65> = admins[slot].sign(&msg);
+            f.extend_from_slice(&sig.encode());
+        }
+        assert_eq!(receive(&f, &id, &keys, |body| body[40]), Some(7));
+        assert!(receive(&f, &id, &roots(6), |_| ()).is_none());
+        f.copy_within(end..end + SIG, end + SIG);
+        assert!(receive(&f, &id, &keys, |_| ()).is_none());
+    }
+}
+
+#[test]
+fn reject_before_decoding() {
+    let v = fixtures();
+    let keys = roots(1);
+    let id = identity(&keys);
+    let frame = bytes(&v["history"][0]);
+    let reject = |f: &[u8]| {
         assert_eq!(
-            receive(f, expected, |_| panic!("decoded unauthenticated body")),
+            receive(f, &id, &keys, |_| panic!("unverified body")),
             None::<()>
-        );
+        )
     };
-    assert_eq!(receive(&frame, None, |body| body.len()), Some(105));
-    reject(&frame, Some(&[0; 32]));
-    for n in [0, 32, 33, 137, 138, frame.len() - 1] {
-        reject(&frame[..n], None);
+    for size in [0, 32, 33, 6692, frame.len() - 1] {
+        reject(&frame[..size]);
     }
-    for index in [0, 32, 33, 41, 73, 74, 138, frame.len() - 1] {
-        let mut changed = frame.clone();
-        changed[index] ^= 1;
-        reject(&changed, None);
-    }
-    let signer = SigningKey::from_bytes(&bytes(&data["seed"]).try_into().unwrap());
-    let mut prefix = frame[..frame.len() - 64].to_vec();
-    // Valid Ed25519 signature, but missing the domain.
-    let wrong = signer.sign(&prefix);
-    reject(&[prefix.as_slice(), &wrong.to_bytes()].concat(), None);
-    // Sign deliberately invalid envelopes to isolate the version and size checks.
-    for (version, size) in [(2, 202), (1, 137), (1, 513)] {
-        prefix[32] = version;
-        prefix.resize(size - 64, 0);
-        let sig = signer.sign(&message(&prefix));
-        reject(&[prefix.as_slice(), &sig.to_bytes()].concat(), None);
-    }
-}
-
-#[test]
-fn different_valid_signatures_do_not_make_identical_retries() {
-    let data = fixtures();
-    let root = bytes(&data["chain"][0]["frame"]);
-    let mut other = root.clone();
-    let end = root.len() - 64;
-    other[end..].copy_from_slice(&bytes(&data["alternateRootSignature"]));
-    let body = receive(&root, None, |b| b.to_vec()).unwrap();
-    assert_eq!(receive(&other, None, |b| b.to_vec()), Some(body));
-    assert_ne!(Sha256::digest(&root), Sha256::digest(&other));
-}
-
-#[test]
-fn content_and_witness_signatures_bind_their_contexts() {
-    let data = fixtures();
-    let root = bytes(&data["publicKey"]);
-    let head = bytes(&data["chain"][0]["sha256"]);
-    let text = data["message"]["text"].as_str().unwrap().as_bytes();
-    let content = [
-        root.as_slice(),
-        &head,
-        &[0; 33], // Standalone mode, zero envelope binding.
-        &(text.len() as u64).to_be_bytes(),
-        &Sha256::digest(text),
-    ]
-    .concat();
-    let challenge = bytes(&data["witness"]["challenge"]);
-    let observation = [root.as_slice(), &challenge, &1u64.to_be_bytes(), &head].concat();
-    for (offset, domain, body, frame) in [
-        (
-            32u8,
-            b"keys.pub/content\0".as_slice(),
-            content,
-            bytes(&data["message"]["signature"]),
-        ),
-        (
-            160,
-            b"keys.pub/witness\0".as_slice(),
-            observation,
-            bytes(&data["witness"]["receipt"]),
-        ),
+    reject(&[0; 16385]);
+    for i in [
+        0,
+        32,
+        33,
+        34,
+        42,
+        74,
+        75,
+        frame.len() - SIG - 1,
+        frame.len() - 1,
     ] {
-        let signer = SigningKey::from_bytes(&std::array::from_fn(|i| offset + i as u8));
-        let key = signer.verifying_key();
-        let prefix = [key.as_bytes().as_slice(), &[VERSION], &body].concat();
-        let input = [domain, &prefix].concat();
-        let signature = signer.sign(&input);
-        assert_eq!([prefix.as_slice(), &signature.to_bytes()].concat(), frame);
-        key.verify_strict(&input, &signature).unwrap();
-        assert!(key.verify_strict(&message(&prefix), &signature).is_err());
+        let mut f = frame.clone();
+        f[i] ^= 1;
+        reject(&f);
+    }
+    let mut duplicate = frame.clone();
+    let end = frame.len();
+    duplicate.copy_within(end - 2 * SIG..end - SIG, end - SIG);
+    reject(&duplicate);
+    assert!(receive(&frame, &id, &roots(6), |_| ()).is_none());
+}
+
+fn authenticated<'a>(f: &'a [u8], size: usize, role: &str, key: &Public) -> Option<&'a [u8]> {
+    if f.len() != size || f[32] != VERSION || f[..32] != hash(&input("signer", &key.encode())) {
+        return None;
+    }
+    let (p, sig) = f.split_at(f.len() - SIG);
+    verify(key, role, p, sig).then_some(&p[33..])
+}
+
+#[test]
+fn witness_challenge_and_threshold() {
+    let v = fixtures();
+    let receipt = bytes(&v["witness"]);
+    let key = signing(11);
+    assert!(authenticated(&receipt, 3446, "content", &key).is_none());
+    let votes_for = |challenge: [u8; 32], seq: u64, head: &[u8]| {
+        let expected = [
+            bytes(&v["identity"]).as_slice(),
+            &challenge,
+            &seq.to_be_bytes(),
+            head,
+        ]
+        .concat();
+        authenticated(&receipt, 3446, "witness", &key) == Some(expected.as_slice())
+    };
+    let head = bytes(&v["heads"][0]);
+    assert!(votes_for([21; 32], 1, &head));
+    assert!(!votes_for([22; 32], 1, &head));
+    assert!(!votes_for([21; 32], 2, &head));
+    assert!(!votes_for([21; 32], 1, &bytes(&v["heads"][1])));
+    // Exhaust every possible set of seven voters. Repeats cannot set a second bit.
+    let quorum = |votes: u8| votes.count_ones() >= 5;
+    for a in 0u8..128 {
+        assert_eq!(quorum(a), 7 - a.count_ones() <= 2);
+        for b in 0u8..128 {
+            if quorum(a) && quorum(b) {
+                assert!((a & b).count_ones() >= 3);
+            }
+        }
     }
 }
 
-// Fixed, single-chunk example from CryptoKit. Check both slots independently.
-#[test]
-fn open_signed_envelope() {
-    use chacha20poly1305::{
-        aead::{Aead, Payload},
-        ChaCha20Poly1305, KeyInit,
-    };
-    use hpke::{
-        aead::ChaCha20Poly1305 as Wrap, kdf::HkdfSha256, kem::X25519HkdfSha256 as Kem,
-        Deserializable, Kem as KemTrait, OpModeR,
-    };
-    let data = fixtures();
-    let message = &data["message"];
-    let object = bytes(&message["encrypted"]);
-    let text = message["text"].as_str().unwrap().as_bytes();
-    let (header, ciphertext) = object.split_at(175);
-    let (a, slots) = header.split_at(15);
+fn check_signature(v: &Value, signed: &[u8], mode: u8, binding: [u8; 32]) {
+    let key = signing(4);
+    let body = authenticated(signed, 5431, "content", &key).unwrap();
+    let text = v["message"].as_str().unwrap().as_bytes();
     assert_eq!(
-        a,
+        body,
         [
-            b"KEYS\x01\x01\x02".as_slice(),
-            &(text.len() as u64).to_be_bytes()
+            key.encode().as_slice(),
+            &bytes(&v["identity"]),
+            &bytes(&v["heads"][0]),
+            &[mode],
+            &binding,
+            &(text.len() as u64).to_be_bytes(),
+            &hash(text)
         ]
         .concat()
     );
-    let binding = Sha256::digest(header);
-    let aad = [
-        b"keys.pub/chunk\0".as_slice(),
-        &binding,
-        &0u64.to_be_bytes(),
-        &[1],
-    ]
-    .concat();
-    let root = bytes(&data["publicKey"]);
-    let epoch = bytes(&data["chain"][0]["sha256"]);
-    let create = bytes(&data["chain"][0]["frame"]);
-    let signing_key = VerifyingKey::from_bytes(create[74..106].try_into().unwrap()).unwrap();
+}
 
-    for (i, start) in [64, 224].into_iter().enumerate() {
-        let secret =
-            <Kem as KemTrait>::PrivateKey::from_bytes(&(start..=start + 31).collect::<Vec<u8>>())
-                .unwrap();
-        let slot = &slots[i * 80..(i + 1) * 80];
-        let enc = <Kem as KemTrait>::EncappedKey::from_bytes(&slot[..32]).unwrap();
-        let unwrap = |index| {
-            let info = [b"keys.pub/wrap\0".as_slice(), a, &[index]].concat();
-            hpke::single_shot_open::<Wrap, HkdfSha256, Kem>(
-                &OpModeR::Base,
-                &secret,
-                &enc,
-                &info,
-                &slot[32..],
-                a,
-            )
-        };
-        assert!(unwrap(1 - i as u8).is_err());
-        let key = unwrap(i as u8).unwrap();
-        let cipher = ChaCha20Poly1305::new_from_slice(&key).unwrap();
-        let open = |msg: &[u8]| cipher.decrypt(&[0; 12].into(), Payload { msg, aad: &aad });
-        assert!(open(&ciphertext[..ciphertext.len() - 1]).is_err());
-        let plain = open(ciphertext).unwrap();
-        let (m, signed) = plain.split_at(plain.len() - 234);
-        let (prefix, trailer) = signed.split_at(170);
-        let input = [b"keys.pub/content\0".as_slice(), prefix].concat();
-        signing_key
-            .verify_strict(&input, &Signature::from_slice(trailer).unwrap())
-            .unwrap();
-        assert_eq!(m, text);
+#[test]
+fn detached_signature() {
+    let v = fixtures();
+    check_signature(&v, &bytes(&v["detached"]), 0, [0; 32]);
+}
+
+fn check_offer(v: &Value, i: usize) -> [u8; 32] {
+    let offer = bytes(&v["offers"][i]);
+    let alice = bytes(&v["identity"]);
+    let epoch = bytes(&v["heads"][0]);
+    let (signer, owner, owner_epoch) = if i == 0 {
+        let keys = roots(14);
+        let bob = identity(&keys);
+        let create = bytes(&v["bobCreate"]);
+        receive(&create, &bob, &keys, |b| assert_eq!(b[41..], working(17))).unwrap();
+        (
+            17,
+            bob.to_vec(),
+            hash(&input("head", &create[..create.len() - 2 * SIG])).to_vec(),
+        )
+    } else {
+        (4, alice.clone(), epoch.clone())
+    };
+    let body = authenticated(&offer, 4718, "offer", &signing(signer)).unwrap();
+    assert_eq!(
+        body,
+        [
+            owner,
+            owner_epoch,
+            alice,
+            epoch,
+            vec![22 + i as u8; 32],
+            Wing::sk_to_pk(&wing(12 + i as u8)).to_bytes().to_vec()
+        ]
+        .concat()
+    );
+    hash(&input("handle", &offer[..offer.len() - SIG]))
+}
+
+#[test]
+fn open_live_and_archive_envelopes() {
+    let v = fixtures();
+    let text = v["message"].as_str().unwrap().as_bytes();
+    assert_eq!(Wing::KEM_ID, 0x647a);
+    for (name, flags, seeds) in [("live", 3, &[12u8, 13][..]), ("archive", 1, &[18u8][..])] {
+        let object = bytes(&v[name]);
+        let (header, ciphertext) = object.split_at(15 + seeds.len() * SLOT);
+        let (a, slots) = header.split_at(15);
         assert_eq!(
-            prefix,
+            a,
             [
-                signing_key.as_bytes().as_slice(),
-                &[1],
-                &root,
-                &epoch,
-                &[1],
-                &binding,
-                &(m.len() as u64).to_be_bytes(),
-                &Sha256::digest(m)
+                b"KEYS".as_slice(),
+                &[VERSION, flags, seeds.len() as u8],
+                &(text.len() as u64).to_be_bytes()
             ]
             .concat()
         );
+        let binding = hash(header);
+        let aad = input(
+            "chunk",
+            &[binding.as_slice(), &0u64.to_be_bytes(), &[1]].concat(),
+        );
+        for (i, &seed) in seeds.iter().enumerate() {
+            let slot = &slots[i * SLOT..(i + 1) * SLOT];
+            let handle = if flags == 3 {
+                check_offer(&v, i)
+            } else {
+                [24; 32]
+            };
+            assert_eq!(slot[..32], handle);
+            let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[32..1152]).unwrap();
+            let unwrap = |n, index| {
+                let info = input("wrap", &[a, &[index], &handle].concat());
+                hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
+                    &OpModeR::Base,
+                    &wing(n),
+                    &enc,
+                    &info,
+                    &slot[1152..],
+                    a,
+                )
+            };
+            assert!(unwrap(seed, 1 - i as u8).is_err());
+            if flags == 3 {
+                // A later copy of the recipient's archive key cannot open this slot.
+                assert!(unwrap(if i == 0 { 18 } else { 5 }, i as u8).is_err());
+            }
+            let k = unwrap(seed, i as u8).unwrap();
+            let cipher = ChaCha20Poly1305::new_from_slice(&k).unwrap();
+            let open = |msg: &[u8]| cipher.decrypt(&[0; 12].into(), Payload { msg, aad: &aad });
+            assert!(open(&ciphertext[..ciphertext.len() - 1]).is_err());
+            let plain = open(ciphertext).unwrap();
+            assert_eq!(&plain[..text.len()], text);
+            check_signature(
+                &v,
+                &plain[text.len()..],
+                if flags == 3 { 2 } else { 1 },
+                binding,
+            );
+        }
     }
 }

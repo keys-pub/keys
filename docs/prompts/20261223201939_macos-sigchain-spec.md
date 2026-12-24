@@ -63,3 +63,12 @@ Latest head fe80843 has exactly two SA1006 findings per check-run annotations in
 ## Delegated final head verification
 
 Please monitor the final prompt-log commit on PR #176 as well. I am committing the prompt log myself. Report the final checked head and conclusions without any more edits if green.
+
+## Follow-up on post-quantum defaults and recovery
+
+- Can we use post quantum keys (based on recent developments?) Change the default key types. (No compatibility needs, still in the design phase.)
+- Can we address "Root compromise, witness availability and forward secrecy are explicitly documented limitations."
+
+## Delegated post-quantum PR verification
+
+Monitor the updated head of keys-pub/keys PR #176 on spec/macos-sigchain-v2 through completion using gh. Diagnose and fix failures within this change's scope without weakening or bypassing checks, commit and push any fixes, and monitor the latest head again. Do not merge or change settings. Report final SHA and check results. This prompt is already logged.
