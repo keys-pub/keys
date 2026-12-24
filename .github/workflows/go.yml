@@ -31,6 +31,7 @@ jobs:
         uses: golangci/golangci-lint-action@v2
         with:
           version: v1.64.8
+          skip-go-installation: true
   conformance:
     name: Rust conformance
     runs-on: ubuntu-latest

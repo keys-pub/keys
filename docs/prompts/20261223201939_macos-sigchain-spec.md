@@ -47,3 +47,11 @@ We don't need compatibility.
 ## Delegated CI coordination
 
 The new protocol will be called Keys Protocol 1 with no legacy support. Keep the same conformance path and command, and call the job step "Test Keys protocol vectors". I am replacing the spec and vectors. Only stage your CI and Go changes and the prompts file. Keep monitoring after your push.
+
+## Delegated linter follow-up
+
+The job log is available via gh api repos/keys-pub/keys/actions/jobs/159189999395/logs --allow-escape-sequences. golangci-lint-action@v2 reinstalls Go 1.27.5 after setup-go selected 1.24.13. Please ensure the linter uses the intended compatible Go version and rerun. Include the prompt log with this fix.
+
+## Delegated lint diagnosis
+
+The job log is available via gh api repos/keys-pub/keys/actions/jobs/159189999395/logs --allow-escape-sequences. golangci-lint-action@v2 reinstalls Go 1.27.5 after setup-go selected 1.24.13. Please ensure the linter uses the intended compatible Go version and rerun. Include the prompt log with this fix.
