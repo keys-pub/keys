@@ -20,7 +20,7 @@ Unknown items return 404. An absence never establishes an empty history, cancels
 
 ## Freshness and replay
 
-For each operation generate one fresh random 32-byte challenge and query all seven in parallel. Use a 30-second monotonic deadline from challenge creation. No cached or cross-round receipts.
+For each new identity check generate one fresh random 32-byte challenge and query all seven in parallel. Use a 30-second monotonic deadline from challenge creation. Never import cached receipts into a new round or combine rounds.
 
 ```
 P = witnessKeyID[32] || 01 || I[32] || challenge[32] || u64(seq) || head[32]
@@ -32,7 +32,21 @@ Use [the common signing rules](history.md#2-verify-before-decoding). The witness
 1. Obtain a candidate checkpoint from a fresh quorum. Reject a regression or different hash at an already pinned position. If behind, obtain missing frames from **any** witness or mirror and replay in ascending order, starting at the last verified state or R0. This avoids authenticating a new head with a superseded administrator set.
 2. Require exact arrival at the observed sequence and hash. Never trust a bare observation as authority to rotate keys. Limit a fetch batch to 256 frames, four concurrent reads and 60 seconds. Bound staging and require explicit continuation for longer histories. Start another check after catch-up if the original round expired. A new target must extend the staged state or trigger conflict handling.
 3. Persist descriptor history, frames, current keys, claim, retirement, head and version in one transaction conditional on the starting head. Retry a lost local race. Reject inconsistent reads, gaps, invalid signatures and missing suffixes. Do not replace a known checkpoint with an empty state on restore.
-4. Before public encryption, signing, making a Live offer, publishing or taking a Queued prekey, releasing Queued plaintext or resolving a name, require a fresh check of each relevant public identity. Require a matching current post for a name. Recheck if authorization has expired before beginning the operation. Discard stale preparations if a newer state arrives. An operation racing a later publication cannot guarantee instantaneous revocation.
+4. Before public encryption, signing, making a Live offer, publishing or taking a Queued prekey, releasing Queued plaintext or resolving a name, require a fresh check of each relevant public identity. Require a matching current post for a name. Recheck if authorization has expired before beginning the operation. Discard stale preparations if a newer state arrives. An operation racing a later publication cannot guarantee instantaneous revocation. Apply these checks to both peers in [direct sessions](sessions.md#delivery-and-lifecycle) and the [specified roster](groups.md#freshness-and-performance) in MLS. Reuse a fresh verification result for a pinned identity only within its original 30-second window. Never extend it on use.
+
+## Batch checks for active conversations
+
+`POST /protocol/1/check-batch` takes a single fresh round for 1–256 distinct pinned IDs in strictly increasing byte order. Use binary bodies and the same seven pinned operators, timing and freshness rules. Reject duplicates and malformed requests. Do not transmit group IDs, administrator roles or names. The simultaneous list still reveals contact associations. Explain this privacy cost before enabling batches. Permit separate single checks if the user declines.
+
+```
+R = 01 || challenge[32] || u16(count) || I[0] || ... || I[count-1]
+entry[i] = u64(seq[i]) || head[i][32]
+P = witnessK[32] || 01 || H(D("batch-request") || R) || u16(count) ||
+    entry[0] || ... || entry[count-1]
+receipt = P || ML-DSA-65.Sign(witnessSecret, D("witness-batch") || P)
+```
+
+Request length is `35 + 32*count` bytes. A 200 response is exactly `3376 + 40*count` bytes, computed from the client's own request. Authenticate the complete signed prefix before decoding the request commitment, count or entries. Require exact request hash and count. Each operator returns its latest durable observation in request order. Exactly 40 zero bytes denotes no observation and casts no vote. Reject other zero sequences. Count **five distinct matching witnesses per identity** independently. Never pool votes across IDs or rounds. Only the IDs reaching quorum and passing history replay are current. A batch provides no atomic snapshot across histories.
 
 ## Publication and outages
 

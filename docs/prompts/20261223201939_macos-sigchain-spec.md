@@ -80,3 +80,15 @@ Can we get forward secrecy without requiring the recipient to be online? How doe
 ## Delegated verification of Queued delivery
 
 Monitor the latest Queued delivery commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including waiting for queued macOS runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on persistent sessions
+
+Can we incorporate something like Signal's Triple Ratchet into the spec now? What would the advantages and disadvantages be over the current design?
+
+## Follow-up on group messaging
+
+I want group chats to work well in this architecture too.
+
+## Delegated direct and group chat PR verification
+
+Monitor the latest direct and group chat commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix any failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

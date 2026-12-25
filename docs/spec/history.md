@@ -20,7 +20,7 @@ Each working epoch authorizes an independent ML-DSA-65 content key and a 1,216-b
 
 ## 2. Verify before decoding
 
-Use FIPS 204 **pure** ML-DSA-65, external signing and verification with empty context. The domain bytes below are part of the message. Use a maintained implementation, strict FIPS encodings, 3,309-byte signatures and fresh hedged signing randomness. No prehash variant, DER, algorithm choice or classical retry. All profiles use the same rule with distinct domains.
+Use FIPS 204 **pure** ML-DSA-65, external signing and verification with empty context. The domain bytes below are part of the message. Use a maintained implementation, strict FIPS encodings, 3,309-byte signatures and fresh hedged signing randomness. No prehash variant, DER, algorithm choice or classical retry. All Keys signatures use this rule with distinct domains. [MLS](groups.md#cryptographic-profile) uses its own suite and signing rules internally.
 
 ```
 P = I[32] || 01 || mask[1] || u64(seq) || prev[32] || op[1] || arg
@@ -63,7 +63,7 @@ Reject unknown operations, missing or surplus bytes, padding, trailing objects a
 Stage updates against `(I, descriptor, sequence, head, workingEpoch, activeClaim, retired, usedKeys)`. Initialize with R0, sequence zero, a 32-byte zero head, empty working state and R0 keys marked used.
 
 1. Require a nonretired chain, checked successor of the current sequence, and `prev` equal to the current head. Sequence 1 is the sole create position. At 2⁶⁴−1 there is no successor.
-2. Creation, rotation and recovery install both working keys together. Their epoch ID is the new head. Require canonical keys, valid X-Wing inputs, distinct roles and no historical public-key reuse. Reject either reused component of an X-Wing key. Close the prior epoch and invalidate its Live offers and Queued prekeys. Preserve old public epochs for historical checks. Ordinary rotation retains an active claim.
+2. Creation, rotation and recovery install both working keys together. Their epoch ID is the new head. Require canonical keys, valid X-Wing inputs, distinct roles and no historical public-key reuse. Reject either reused component of an X-Wing key. Close the prior epoch and invalidate its Live offers, Queued prekeys, session state and MLS credentials for new use. Follow the [group removal rules](groups.md#joining-and-removing-members) to replace an invalidated leaf. Preserve old public epochs for historical checks. Ordinary rotation retains an active claim.
 3. Recovery is approved by **two current administrators**, never by the proposed replacements. Require three new administrator keys and two new working keys. Activate all five atomically for subsequent records, clear the claim and invalidate old pending offers and prekeys. Require a new post and fresh verification before using an account name. Preserve I, earlier history and retirement rules. Recovery cannot undo retirement.
 4. Require no active claim before either claim operation. Record its sequence and head. A revoke must target exactly the active claim, then clear it. No self-revocation, duplicate revoke, revoke of a revoke or reactivation of prior claims. External availability never changes history.
 5. Retirement clears the claim and ends all new use. Allow historical checks and opening previously archived files. Retirement cannot erase previously shared secrets.

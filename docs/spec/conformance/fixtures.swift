@@ -62,10 +62,10 @@ let bobCreate = try history(bob, bobRoots, 1, seed(0), 5, working(17))
 let bobEpoch = head(bobCreate)
 let receipt = try record("witness", signing(11), alice + seed(21) + number(1) + epoch)
 let message = Data("Hello, Keys!\n".utf8)
-func signature(_ binding: Data?, _ mode: UInt8) throws -> Data {
+func signature(_ binding: Data?, _ mode: UInt8, over data: Data = message) throws -> Data {
     let sk = try signing(4)
     var body = sk.publicKey.rawRepresentation + alice + epoch
-    body += Data([mode]) + (binding ?? seed(0)) + number(message.count) + hash(message)
+    body += Data([mode]) + (binding ?? seed(0)) + number(data.count) + hash(data)
     return try record("content", sk, body)
 }
 func offer(_ owner: Data, _ ownerEpoch: Data, _ signer: UInt8, _ ephemeral: UInt8,
@@ -80,20 +80,31 @@ let prekeyBody = try bob + bobEpoch + number(issued) + recipient(25).rawRepresen
 let prekey = try record("prekey", signing(17), prekeyBody)
 let request = alice + epoch + bob + bobEpoch + seed(26) + number(issued + 60)
 let take = try record("take", signing(4), request)
+let sessionPrekey = try record("prekey", signing(17),
+    bob + bobEpoch + number(issued) + recipient(29).rawRepresentation)
+let sessionHandle = hash(domain("prekey-handle") + sessionPrekey.dropLast(3309))
+let initialDH = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: seed(28))
+let parties = alice + epoch + bob + bobEpoch
+let transcript = Data([1]) + parties + initialDH.publicKey.rawRepresentation + sessionHandle
+let sessionID = hash(domain("session-id") + transcript)
+let roots = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: seed(27)),
+    salt: sessionID, info: domain("session-init"), outputByteCount: 64)
 
 enum Delivery: UInt8 {
-    case archive = 1, live = 3, queued = 5
+    case archive = 1, live = 3, queued = 5, invite = 9
 }
 func envelope(_ delivery: Delivery) throws -> Data {
     let key = SymmetricKey(size: .bits256)
     let recipients: [UInt8]
     let mode: UInt8
+    let data = delivery == .invite ? transcript + seed(27) : message
     switch delivery {
     case .archive: recipients = [18]; mode = 1
     case .live: recipients = [12, 13]; mode = 2
     case .queued: recipients = [25]; mode = 3
+    case .invite: recipients = [29]; mode = 4
     }
-    let a = Data("KEYS".utf8) + Data([1, delivery.rawValue, UInt8(recipients.count)]) + number(message.count)
+    let a = Data("KEYS".utf8) + Data([1, delivery.rawValue, UInt8(recipients.count)]) + number(data.count)
     var header = a
     for (i,n) in recipients.enumerated() {
         let handle: Data
@@ -101,6 +112,7 @@ func envelope(_ delivery: Delivery) throws -> Data {
         case .archive: handle = seed(24)
         case .live: handle = hash(domain("handle") + offers[i].dropLast(3309))
         case .queued: handle = hash(domain("prekey-handle") + prekey.dropLast(3309))
+        case .invite: handle = sessionHandle
         }
         let info = domain("wrap") + a + Data([UInt8(i)]) + handle
         var wrapper = try HPKE.Sender(recipientKey: recipient(n),
@@ -109,7 +121,7 @@ func envelope(_ delivery: Delivery) throws -> Data {
         header += try wrapper.seal(key.withUnsafeBytes { Data($0) }, authenticating: a)
     }
     let binding = hash(header)
-    let plaintext = try message + signature(binding, mode)
+    let plaintext = try data + signature(binding, mode, over: data)
     let aad = domain("chunk") + binding + number(0) + Data([1])
     let box = try ChaChaPoly.seal(plaintext, using: key,
         nonce: ChaChaPoly.Nonce(data: Data(repeating: 0, count: 12)), authenticating: aad)
@@ -122,7 +134,10 @@ let examples: [String:Any] = try [
     "detached": signature(nil, 0).base64EncodedString(), "offers": offers.map { $0.base64EncodedString() },
     "live": envelope(.live).base64EncodedString(), "archive": envelope(.archive).base64EncodedString(),
     "prekey": prekey.base64EncodedString(), "take": take.base64EncodedString(),
-    "queued": envelope(.queued).base64EncodedString()
+    "queued": envelope(.queued).base64EncodedString(),
+    "sessionPrekey": sessionPrekey.base64EncodedString(), "sessionID": sessionID.base64EncodedString(),
+    "sessionRoots": roots.withUnsafeBytes { Data($0).base64EncodedString() },
+    "invite": envelope(.invite).base64EncodedString()
 ]
 let json = try JSONSerialization.data(withJSONObject: examples, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 print(String(decoding: json, as: UTF8.self))

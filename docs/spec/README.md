@@ -6,11 +6,21 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [ML-DSA-65 for every signature](history.md) | Administrative approvals, content, delivery offers and witness receipts all use the same standardized post-quantum signature scheme with independent keys and separate domains. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
-| [X-Wing for every recipient key](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
+| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, offers, witnesses, direct frames and separate group credentials. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
+| [X-Wing for file and setup keys](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
-| [Queued delivery by default](queued.md) | Prepublished one-time keys let Alice send to an offline recipient. Recorded transfers should stay confidential after all participants erase the relevant secrets. | Finite stock, delayed protection and a single receiving device. Live avoids storing private prekeys. Archive stays reopenable and lacks forward secrecy. |
+| [Queued by default for independent transfers](queued.md) | Prepublished one-time keys let Alice send to an offline recipient. Recorded transfers should stay confidential after all participants erase the relevant secrets. | Finite stock, delayed protection and a single receiving device. Live avoids storing private prekeys. Archive stays reopenable and lacks forward secrecy. |
+
+## Conversations
+
+| Use | Setup and steady state | Main tradeoff |
+| --- | --- | --- |
+| [Direct conversation](sessions.md) | One signed X-Wing invitation and encrypted acceptance. A Triple Ratchet then supplies message keys without a new allocation for every send. | Later fresh exchanges can restore confidentiality after a temporary compromise. Lost ratchet state or a persistent gap requires a new invitation. |
+| [Group conversation](groups.md) | One MLS group with a verified roster. Encrypt each message once and update the group when members join or leave. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
+| [Independent transfer](messages.md) | A single encrypted object with no persistent conversation. | Requires a fresh prekey per Queued recipient. One failed object need not interrupt other deliveries. |
+
+Both chat profiles are opt-in and experimental. Conversation history, group membership and key state never migrate automatically between profiles. The same Rust core enforces identity, public freshness and storage policy.
 
 See the [native macOS requirements](macos.md) and [executable cross-language examples](conformance/README.md).
 
@@ -29,7 +39,7 @@ The hybrid suite **remains a draft**. The [IETF HPKE work](https://datatracker.i
 
 ## What the review changed
 
-**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. The ID is a compact commitment, so a history reader also needs the initial public descriptor. A self-contained signature carries its own verification key without asserting ownership.
+**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every native Keys signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. The ID is a compact commitment, so a history reader also needs the initial public descriptor. A self-contained signature carries its own verification key without asserting ownership.
 
 **History and public claims.** Enforce typed transitions, single active claim, explicit withdrawal and permanent retirement. Link the authenticated prefix, which stays stable across randomized signatures, and verify all approvals separately. Publish a short commitment to the exact claim at the account. This avoids posting thousands of bytes of signatures and repeating identity fields in a second signed format.
 
@@ -41,6 +51,6 @@ The hybrid suite **remains a draft**. The [IETF HPKE work](https://datatracker.i
 
 ## Release gates
 
-Require independent cryptographic review, a second implementation of history replay and delivery, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, prekey exhaustion, crash-safe consumption and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
+Require independent cryptographic review, a second implementation of history replay and delivery, direct session and MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, prekey exhaustion, crash-safe consumption and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
 
 The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.
