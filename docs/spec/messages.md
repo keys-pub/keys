@@ -1,6 +1,14 @@
 # Keys Protocol 1 · messages and files
 
-**Draft wire profile.** Default to signed **Live** delivery. A recipient must be present to issue a one-use encryption key. Choose **Archive** explicitly to send to an offline recipient or make a reopenable file. Never mix the two in one envelope. Anyone who can open a persistent slot could recover the common content key later.
+**Draft wire profile.** Default to signed [**Queued** delivery](queued.md) for public recipients. Choose the mode before allocating any keys. Never mix modes in one envelope or switch modes automatically. A single persistent slot could later reveal the shared content key.
+
+| Mode | Recipient at send time | What the recipient keeps | Opening policy |
+| --- | --- | --- | --- |
+| [Queued](queued.md) | May be offline after publishing prekeys | One protected private key per pending transfer until use or expiry | Once, on the issuing device |
+| [Live](#live-delivery) | Must be present | One-use private key in memory | No replay |
+| [Archive](#envelope) | May be offline | Durable archive key | Yes, without forward secrecy |
+
+Queued and Live require fresh public authorization. Both aim for forward secrecy after erasure by all participants. Only Archive supports local-only contacts.
 
 ## Suite
 
@@ -8,7 +16,7 @@ Use the [common encoding and signature rules](history.md#1-identity-and-authorit
 
 | Purpose | Mandatory profile |
 | --- | --- |
-| Signing, including offers | Pure ML-DSA-65, empty context, 1,952-byte public key and 3,309-byte signature |
+| Signing, including prekeys, allocation requests and offers | Pure ML-DSA-65, empty context, 1,952-byte public key and 3,309-byte signature |
 | Archive and single-use recipient public keys | X-Wing, the hybrid of [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) and X25519. 1,216-byte public key and 1,120-byte encapsulation |
 | Content-key wrapping | [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180#section-6.1) with MLKEM768-X25519 `0x647a`, HKDF-SHA256 `0x0001`, AES-256-GCM `0x0002` |
 | Payload | [RFC 8439 ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439#section-2.8), 32-byte key, 12-byte nonce, 16-byte tag |
@@ -33,6 +41,7 @@ S is exactly **5,431 bytes**. Only the following contexts are valid.
 | Attached | `M || S` | `00` | 32 zero bytes |
 | Signed archive, inside encryption | `M || S` | `01` | `H(header)` |
 | Live, inside encryption | `M || S` | `02` | `H(header)` |
+| Queued, inside encryption | `M || S` | `03` | `H(header)` |
 
 For an attached object, split off the final 5,431 bytes after bounding the stream. Check the fixed ID, version, public key and trailer. Recompute K and compare any expected signer. Verify the received prefix under the content domain **before** reading I, epoch, mode, binding, length or digest. Hashing opaque input while streaming is allowed. Require exact context, length and digest over the same immutable bytes. Release no content before all checks are complete.
 
@@ -64,7 +73,7 @@ The sender must erase each encapsulation secret after wrapping and destroy C, al
 
 For Archive, use only the current authorized archive public key of each recipient. Warn that a later compromise of any surviving archive secret can expose recorded files. This follows from [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive mode never claims forward secrecy. Use signed archives by default within this mode. Require explicit confirmation to omit a sender signature.
 
-Resolve 1–32 unique recipient identities and distinct public keys. Randomly permute the list. Use a fresh random 32-byte content key C for every new object and an independent fresh HPKE encapsulation per slot. Flags are exactly `00` for unsigned Archive, `01` for signed Archive, or `03` for Live. Reject all others. L is the byte length of M alone.
+Resolve 1–32 unique recipient identities and distinct public keys. Randomly permute the list. Use a fresh random 32-byte content key C for every new object and an independent fresh HPKE encapsulation per slot. Flags are exactly `00` for unsigned Archive, `01` for signed Archive, `03` for Live or `05` for Queued. Reject all others. L is the byte length of M alone.
 
 ```
 A       = ASCII("KEYS") || 01 || flags || u8(count) || u64(L)
@@ -75,7 +84,7 @@ header  = A || slot[0] || ... || slot[count-1]
 B       = H(header)
 ```
 
-Use the offer handle for Live and an independent random 32-byte handle for each Archive slot. Index from zero. Reject duplicate handles. Every slot is 1,200 bytes. The public handle links a live transfer to the corresponding offer. No account name is required in the header. Count, length and mode are visible.
+Use the [prekey handle](queued.md#1-prepare-the-receiving-device) for Queued, the offer handle for Live and an independent random 32-byte handle for each Archive slot. Index from zero. Reject duplicate handles. Every slot is 1,200 bytes. The public handle links a transfer to its corresponding prekey or offer. No account name is required in the header. Count, length and mode are visible.
 
 Set T to M for unsigned Archive, otherwise `M || S` with binding B and the required mode. Split T into consecutive 1,048,576-byte chunks. At an exact positive multiple the last chunk is full. Empty T has one empty chunk. For zero-based index j set `final` to `01` only for the last chunk and `00` otherwise.
 
@@ -86,15 +95,15 @@ chunk[j]  = ChaCha20Poly1305.Seal(C, nonce[j], T[j], aad[j])
 object    = header || chunk[0] || ... || chunk[last]
 ```
 
-Each ciphertext ends with its tag. Never reuse C to modify or resume encryption. An Archive retry may copy an unchanged finished object. Fresh encryption must always use fresh randomness.
+Each ciphertext ends with its tag. Never reuse C to modify or resume encryption. A Queued or Archive retry may copy an unchanged finished object. Fresh encryption must always use fresh randomness.
 
 ## Opening and failure behavior
 
 1. Only fixed routing fields, handles, bounded slots and ciphertext boundaries may be inspected before authentication. Require exact magic, version, allowed mode, count and length bounds before allocation. With `n = L + (signed ? 5431 : 0)` and `q = max(1, ceil(n / 1048576))`, accept exactly `15 + 1200*count + n + 16*q` bytes. Check arithmetic and end of stream. No trailing objects.
-2. For Live use only the selected offer. For Archive try at most the declared count with one selected private key and require exactly one success. Use the same HPKE inputs and require a 32-byte C. Never expose per-slot failures or automatically change modes.
+2. For Queued follow the [open-once procedure](queued.md#4-open-once). For Live use only the selected offer. For Archive try at most the declared count with one selected private key and require exactly one success. Use the same HPKE inputs and require a 32-byte C. Never expose per-slot failures or automatically change modes.
 3. Authenticate every chunk with the received header hash, index and final flag. Before releasing any content require the complete stream, all tags and the signature if required. Use protected temporary storage with an ephemeral staging key for large inputs. Abort and clean up on any failure. Treat errors uniformly to peers. Never display an unsigned object as sender-authenticated.
 4. Never parse embedded paths or render active content. Archive objects and standalone signatures are replayable data. Never use them as commands.
 
-Binary is canonical. For standalone and Archive text transfer use ASCII `keys.pub/1/signed`, `keys.pub/1/signature` or `keys.pub/1/archive`, one space, then unpadded canonical Base64url. Allow one optional final LF or CRLF. Limit pasted armor to 16 MiB. Treat the prefix only as a routing hint and enforce the user-selected mode. Live has no exportable armor.
+Binary is canonical. For standalone and Archive text transfer use ASCII `keys.pub/1/signed`, `keys.pub/1/signature` or `keys.pub/1/archive`, one space, then unpadded canonical Base64url. Allow one optional final LF or CRLF. Limit pasted armor to 16 MiB. Treat the prefix only as a routing hint and enforce the user-selected mode. Queued uses a binary object only. Live has no exportable armor.
 
 See the [test vectors](conformance/README.md) and required negative cases before freezing the profile.

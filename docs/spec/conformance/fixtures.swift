@@ -75,14 +75,33 @@ func offer(_ owner: Data, _ ownerEpoch: Data, _ signer: UInt8, _ ephemeral: UInt
     return try record("offer", signing(signer), body)
 }
 let offers = try [offer(bob, bobEpoch, 17, 12, 22), offer(alice, epoch, 4, 13, 23)]
-func envelope(live: Bool) throws -> Data {
+let issued = 1_800_000_000
+let prekeyBody = try bob + bobEpoch + number(issued) + recipient(25).rawRepresentation
+let prekey = try record("prekey", signing(17), prekeyBody)
+let request = alice + epoch + bob + bobEpoch + seed(26) + number(issued + 60)
+let take = try record("take", signing(4), request)
+
+enum Delivery: UInt8 {
+    case archive = 1, live = 3, queued = 5
+}
+func envelope(_ delivery: Delivery) throws -> Data {
     let key = SymmetricKey(size: .bits256)
-    let flags: UInt8 = live ? 3 : 1
-    let recipients: [UInt8] = live ? [12, 13] : [18]
-    let a = Data("KEYS".utf8) + Data([1, flags, UInt8(recipients.count)]) + number(message.count)
+    let recipients: [UInt8]
+    let mode: UInt8
+    switch delivery {
+    case .archive: recipients = [18]; mode = 1
+    case .live: recipients = [12, 13]; mode = 2
+    case .queued: recipients = [25]; mode = 3
+    }
+    let a = Data("KEYS".utf8) + Data([1, delivery.rawValue, UInt8(recipients.count)]) + number(message.count)
     var header = a
     for (i,n) in recipients.enumerated() {
-        let handle = live ? hash(domain("handle") + offers[i].dropLast(3309)) : seed(24)
+        let handle: Data
+        switch delivery {
+        case .archive: handle = seed(24)
+        case .live: handle = hash(domain("handle") + offers[i].dropLast(3309))
+        case .queued: handle = hash(domain("prekey-handle") + prekey.dropLast(3309))
+        }
         let info = domain("wrap") + a + Data([UInt8(i)]) + handle
         var wrapper = try HPKE.Sender(recipientKey: recipient(n),
             ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256, info: info)
@@ -90,7 +109,7 @@ func envelope(live: Bool) throws -> Data {
         header += try wrapper.seal(key.withUnsafeBytes { Data($0) }, authenticating: a)
     }
     let binding = hash(header)
-    let plaintext = try message + signature(binding, live ? 2 : 1)
+    let plaintext = try message + signature(binding, mode)
     let aad = domain("chunk") + binding + number(0) + Data([1])
     let box = try ChaChaPoly.seal(plaintext, using: key,
         nonce: ChaChaPoly.Nonce(data: Data(repeating: 0, count: 12)), authenticating: aad)
@@ -101,7 +120,9 @@ let examples: [String:Any] = try [
     "heads": chain.map { head($0).base64EncodedString() }, "bobCreate": bobCreate.base64EncodedString(),
     "witness": receipt.base64EncodedString(), "message": String(decoding: message, as: UTF8.self),
     "detached": signature(nil, 0).base64EncodedString(), "offers": offers.map { $0.base64EncodedString() },
-    "live": envelope(live: true).base64EncodedString(), "archive": envelope(live: false).base64EncodedString()
+    "live": envelope(.live).base64EncodedString(), "archive": envelope(.archive).base64EncodedString(),
+    "prekey": prekey.base64EncodedString(), "take": take.base64EncodedString(),
+    "queued": envelope(.queued).base64EncodedString()
 ]
 let json = try JSONSerialization.data(withJSONObject: examples, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 print(String(decoding: json, as: UTF8.self))

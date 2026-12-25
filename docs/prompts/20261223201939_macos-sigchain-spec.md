@@ -72,3 +72,11 @@ Please monitor the final prompt-log commit on PR #176 as well. I am committing t
 ## Delegated post-quantum PR verification
 
 Monitor the updated head of keys-pub/keys PR #176 on spec/macos-sigchain-v2 through completion using gh. Diagnose and fix failures within this change's scope without weakening or bypassing checks, commit and push any fixes, and monitor the latest head again. Do not merge or change settings. Report final SHA and check results. This prompt is already logged.
+
+## Follow-up on asynchronous forward secrecy
+
+Can we get forward secrecy without requiring the recipient to be online? How does Signal handle this, and can we incorporate something similar into the spec?
+
+## Delegated verification of Queued delivery
+
+Monitor the latest Queued delivery commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including waiting for queued macOS runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

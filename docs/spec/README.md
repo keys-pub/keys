@@ -7,10 +7,10 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
 | [ML-DSA-65 for every signature](history.md) | Administrative approvals, content, delivery offers and witness receipts all use the same standardized post-quantum signature scheme with independent keys and separate domains. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
-| [X-Wing for every recipient key](messages.md#suite) | ML-KEM-768 and X25519 together protect both live and archived content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
+| [X-Wing for every recipient key](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
-| [Live delivery by default](messages.md#live-delivery) | Once all parties erase one-use secrets, later theft of long-term keys alone should leave recorded transfers confidential. | All recipients participate. No offline inbox or recovery copy. Archive files are intentionally reopenable and lack this guarantee. |
+| [Queued delivery by default](queued.md) | Prepublished one-time keys let Alice send to an offline recipient. Recorded transfers should stay confidential after all participants erase the relevant secrets. | Finite stock, delayed protection and a single receiving device. Live avoids storing private prekeys. Archive stays reopenable and lacks forward secrecy. |
 
 See the [native macOS requirements](macos.md) and [executable cross-language examples](conformance/README.md).
 
@@ -37,10 +37,10 @@ The hybrid suite **remains a draft**. The [IETF HPKE work](https://datatracker.i
 
 **Availability.** A cache cannot tell Bob about a revocation he has never seen. Lowering the vote count during an outage would undermine that check. Replace the previous three-of-four proposal with a larger quorum and mirrored histories. If Alice loses a signing device, two administrators can replace the set and working keys. Even if the directory and two witnesses are down, Bob can fetch the replacement from a mirror. He must check a new account post after recovery.
 
-**Forward secrecy.** Hybrid encryption to a reusable key still permits that key to decrypt old ciphertext. Give each live recipient a fresh key per transfer and exclude persistent recovery slots. Use an explicit archive mode for backups and offline recipients. An asynchronous ratcheted inbox would require its own state and replay protocol.
+**Forward secrecy.** Hybrid encryption to a reusable key still permits that key to decrypt old ciphertext. Give every recipient a fresh key per transfer. [Queued](queued.md#what-comes-from-signal) adapts Signal’s prekey idea to offline files and messages. Live keeps the one-use key only in memory. Archive explicitly preserves the ability to reopen. An unread Queued file is exposed if someone copies its waiting private key. Deletion on the receiving device determines when that exposure ends.
 
 ## Release gates
 
-Require independent cryptographic review, a second implementation of history replay and delivery, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
+Require independent cryptographic review, a second implementation of history replay and delivery, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, prekey exhaustion, crash-safe consumption and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
 
 The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.

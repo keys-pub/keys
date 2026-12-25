@@ -35,6 +35,7 @@ Each decimal value n below means 32 repetitions of byte n. Use the raw seed for 
 | 14–16, 17, 18 | Bob’s administrators, content signer and archive recipient |
 | 19, 20 | Alice’s working keys after ordinary rotation |
 | 21, 22, 23, 24 | Witness challenge, Bob’s and Alice’s live challenges, archive handle |
+| 25, 26 | Bob’s Queued X-Wing key and Alice’s allocation request ID |
 
 Alice’s permanent ID is `keys1qxwlfrrc77dxwv4jdmkyl7l2g52r3a8vcy7dhpu9plccsy0q4ljqlzrasn`. The delivery and witness examples use the state immediately after creation. Bob’s creation is `bobCreate`. The rest of Alice’s history illustrates subsequent changes.
 
@@ -46,8 +47,13 @@ Alice’s permanent ID is `keys1qxwlfrrc77dxwv4jdmkyl7l2g52r3a8vcy7dhpu9plccsy0q
 | `offers` | 4,718 each | Bob and Alice each offer one key to Alice. |
 | `live` | 7,875 | Both one-use keys open the signed transfer. Neither archive key opens its corresponding slot. |
 | `archive` | 6,675 | Bob’s archive key opens a signed file. |
+| `prekey` | 4,630 | Bob publishes a signed prekey at Unix time 1,800,000,000. |
+| `take` | 3,510 | Alice requests a prekey for Bob 60 seconds later. |
+| `queued` | 6,675 | Alice encrypts to Bob’s prekey. Bob opens once, even one second after the seven-day allocation window closes. |
 
 The Rust suite also constructs each possible pair of recovery approvals, checks that duplicate or superseded approvals fail, and uses a callback that panics if a damaged frame reaches the decoder. It checks mismatched challenges, positions, heads and signature domains, enumerates all subsets of seven witnesses, and rejects incorrect wrap indices and truncated payloads.
+
+[Queued delivery](../queued.md) checks cover both time windows, changed recipient or epoch, tampered prekeys, allocation retries, an empty pool followed by refill and conflicting requests. A single-slot receiver model checks the actual ciphertext, tag and signed binding. Incorrect keys and damaged objects fail without consuming the pending key. An accepted object consumes it and a second open fails. These tests simulate a clock and in-memory state. They cannot verify durable erasure, cross-process locking or service behavior.
 
 ## Additional release tests
 
@@ -57,6 +63,7 @@ The fixtures cover selected bytes and quorum arithmetic. The following require a
 | --- | --- |
 | [History](../history.md) | Reject correctly signed invalid transitions, repeated key components, wrong predecessor, stale approvals and events after retirement. Preserve the prior checkpoint on failure. |
 | [Witnesses](../witnesses.md) | Continue with the directory and two operators down. Block with three operators down. Reject duplicate votes, expired receipts and rollback. Relay partial writes after a crash and freeze on a verified fork. |
+| [Queued delivery](../queued.md) | Race two allocators, two local openers and a refill. Crash before and after the durable consume marker. Test clock rollback, duplicate allocation to different senders, mode substitution, both parties rotating keys, offline expiry, quorum loss and attempted recovery from an old backup. Ensure no prekey resurrection or double release. |
 | [Live delivery](../messages.md#live-delivery) | Reject changed epochs, swapped handles, concurrent replay and an unsolicited offer. Cancel on restart, lock or timeout. Verify secret deletion and absence from backups. No Archive fallback. |
 | [Envelope](../messages.md#envelope) | Exercise unsigned empty input, 32 recipients and lengths one byte below, at and above 1 MiB including the signed trailer. Reject changed slots, reordered chunks, trailing data and missing final tags without releasing partial output. |
 | [macOS](../macos.md) | Exercise a real two-device recovery, stale restore, key retention choices and a failed send during an outage. Verify what the user can see and recover after each failure. |

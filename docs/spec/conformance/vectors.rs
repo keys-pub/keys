@@ -234,29 +234,28 @@ fn witness_challenge_and_threshold() {
     }
 }
 
-fn check_signature(v: &Value, signed: &[u8], mode: u8, binding: [u8; 32]) {
+fn valid_signature(v: &Value, signed: &[u8], mode: u8, binding: [u8; 32]) -> bool {
     let key = signing(4);
-    let body = authenticated(signed, 5431, "content", &key).unwrap();
+    let Some(body) = authenticated(signed, 5431, "content", &key) else {
+        return false;
+    };
     let text = v["message"].as_str().unwrap().as_bytes();
-    assert_eq!(
-        body,
-        [
-            key.encode().as_slice(),
-            &bytes(&v["identity"]),
-            &bytes(&v["heads"][0]),
-            &[mode],
-            &binding,
-            &(text.len() as u64).to_be_bytes(),
-            &hash(text)
-        ]
-        .concat()
-    );
+    body == [
+        key.encode().as_slice(),
+        &bytes(&v["identity"]),
+        &bytes(&v["heads"][0]),
+        &[mode],
+        &binding,
+        &(text.len() as u64).to_be_bytes(),
+        &hash(text),
+    ]
+    .concat()
 }
 
 #[test]
 fn detached_signature() {
     let v = fixtures();
-    check_signature(&v, &bytes(&v["detached"]), 0, [0; 32]);
+    assert!(valid_signature(&v, &bytes(&v["detached"]), 0, [0; 32]));
 }
 
 fn check_offer(v: &Value, i: usize) -> [u8; 32] {
@@ -264,15 +263,8 @@ fn check_offer(v: &Value, i: usize) -> [u8; 32] {
     let alice = bytes(&v["identity"]);
     let epoch = bytes(&v["heads"][0]);
     let (signer, owner, owner_epoch) = if i == 0 {
-        let keys = roots(14);
-        let bob = identity(&keys);
-        let create = bytes(&v["bobCreate"]);
-        receive(&create, &bob, &keys, |b| assert_eq!(b[41..], working(17))).unwrap();
-        (
-            17,
-            bob.to_vec(),
-            hash(&input("head", &create[..create.len() - 2 * SIG])).to_vec(),
-        )
+        let (bob, head) = bob_at_creation(v);
+        (17, bob.to_vec(), head.to_vec())
     } else {
         (4, alice.clone(), epoch.clone())
     };
@@ -346,12 +338,218 @@ fn open_live_and_archive_envelopes() {
             assert!(open(&ciphertext[..ciphertext.len() - 1]).is_err());
             let plain = open(ciphertext).unwrap();
             assert_eq!(&plain[..text.len()], text);
-            check_signature(
+            assert!(valid_signature(
                 &v,
                 &plain[text.len()..],
                 if flags == 3 { 2 } else { 1 },
                 binding,
-            );
+            ));
         }
     }
+}
+
+const ISSUED: u64 = 1_800_000_000;
+const WEEK: u64 = 604_800;
+
+fn bob_at_creation(v: &Value) -> ([u8; 32], [u8; 32]) {
+    let keys = roots(14);
+    let bob = identity(&keys);
+    let create = bytes(&v["bobCreate"]);
+    receive(&create, &bob, &keys, |b| {
+        assert_eq!(b[..8], 1u64.to_be_bytes());
+        assert_eq!(b[8..40], [0; 32]);
+        assert_eq!(b[40], 5);
+        assert_eq!(b[41..], working(17));
+    })
+    .unwrap();
+    (bob, hash(&input("head", &create[..create.len() - 2 * SIG])))
+}
+
+// This fixture has one prekey. Pin the public bytes as well as the authorized epoch.
+fn prekey_handle(
+    record: &[u8],
+    owner: ([u8; 32], [u8; 32]),
+    now: u64,
+    window: u64,
+) -> Option<[u8; 32]> {
+    let body = authenticated(record, 4630, "prekey", &signing(17))?;
+    let issued = u64::from_be_bytes(body[64..72].try_into().ok()?);
+    if body[..32] != owner.0
+        || body[32..64] != owner.1
+        || !(issued..issued.checked_add(window)?).contains(&now)
+        || body[72..] != *Wing::sk_to_pk(&wing(25)).to_bytes()
+    {
+        return None;
+    }
+    Some(hash(&input("prekey-handle", &record[..record.len() - SIG])))
+}
+
+#[test]
+fn queued_prekey_and_take() {
+    let v = fixtures();
+    let bob = bob_at_creation(&v);
+    let mut prekey = bytes(&v["prekey"]);
+    let take = bytes(&v["take"]);
+    let request = authenticated(&take, 3510, "take", &signing(4)).unwrap();
+    assert_eq!(
+        request,
+        [
+            bytes(&v["identity"]),
+            bytes(&v["heads"][0]),
+            bob.0.to_vec(),
+            bob.1.to_vec(),
+            vec![26; 32],
+            (ISSUED + 60).to_be_bytes().to_vec()
+        ]
+        .concat()
+    );
+    assert!(authenticated(&take, 3510, "prekey", &signing(4)).is_none());
+    assert!(authenticated(&take, 3510, "take", &signing(17)).is_none());
+    let handle = prekey_handle(&prekey, bob, ISSUED, WEEK).unwrap();
+    for window in [WEEK, 2 * WEEK] {
+        assert_eq!(prekey_handle(&prekey, bob, ISSUED - 1, window), None);
+        assert_eq!(
+            prekey_handle(&prekey, bob, ISSUED + window - 1, window),
+            Some(handle)
+        );
+        assert_eq!(prekey_handle(&prekey, bob, ISSUED + window, window), None);
+    }
+    for wrong in [([0; 32], bob.1), (bob.0, [0; 32])] {
+        assert!(prekey_handle(&prekey, wrong, ISSUED, WEEK).is_none());
+    }
+    for pos in [0, 32, 33, 65, 97, 105, 4629] {
+        prekey[pos] ^= 1;
+        assert!(prekey_handle(&prekey, bob, ISSUED, WEEK).is_none());
+        prekey[pos] ^= 1;
+    }
+}
+
+#[test]
+fn open_queued_once_after_allocation_closes() {
+    let v = fixtures();
+    let text = v["message"].as_str().unwrap().as_bytes();
+    let record = bytes(&v["prekey"]);
+    let bob = bob_at_creation(&v);
+    let now = ISSUED + WEEK + 1;
+    assert!(prekey_handle(&record, bob, now, WEEK).is_none());
+    let handle = prekey_handle(&record, bob, now, 2 * WEEK).unwrap();
+    let mut object = bytes(&v["queued"]);
+    // A single-slot, single-chunk model. Option represents availability, not durable erasure.
+    let open = |data: &[u8], pending: &mut Option<<Wing as Kem>::PrivateKey>| -> Option<()> {
+        if data.len() != 15 + SLOT + text.len() + 5431 + 16 {
+            return None;
+        }
+        let (header, ciphertext) = data.split_at(15 + SLOT);
+        let (a, slot) = header.split_at(15);
+        if a != [
+            b"KEYS".as_slice(),
+            &[VERSION, 5, 1],
+            &(text.len() as u64).to_be_bytes(),
+        ]
+        .concat()
+            || slot[..32] != handle
+        {
+            return None;
+        }
+        let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[32..1152]).ok()?;
+        let info = input("wrap", &[a, &[0], &handle].concat());
+        let k = hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
+            &OpModeR::Base,
+            pending.as_ref()?,
+            &enc,
+            &info,
+            &slot[1152..],
+            a,
+        )
+        .ok()?;
+        let binding = hash(header);
+        let aad = input(
+            "chunk",
+            &[binding.as_slice(), &0u64.to_be_bytes(), &[1]].concat(),
+        );
+        let plain = ChaCha20Poly1305::new_from_slice(&k)
+            .ok()?
+            .decrypt(
+                &[0; 12].into(),
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .ok()?;
+        let (message, sig) = plain.split_at(text.len());
+        if message != text || !valid_signature(&v, sig, 3, binding) {
+            return None;
+        }
+        pending.take()?;
+        Some(())
+    };
+    for seed in [18, 12] {
+        assert_eq!(open(&object, &mut Some(wing(seed))), None);
+    }
+    let mut pending = Some(wing(25));
+    for pos in [5, 15, 47, 1214, 1215, object.len() - 1] {
+        object[pos] ^= 1;
+        assert_eq!(open(&object, &mut pending), None);
+        assert!(pending.is_some());
+        object[pos] ^= 1;
+    }
+    assert_eq!(open(&object, &mut pending), Some(()));
+    assert_eq!(open(&object, &mut pending), None);
+}
+
+// One sender, one recipient and a serialized allocator within one request window.
+// The first committed result survives retries, including a stockout followed by refill.
+#[test]
+fn take_retry_and_stockout() {
+    use std::collections::HashMap;
+    let v = fixtures();
+    let bob = bob_at_creation(&v);
+    let alice = bytes(&v["identity"]);
+    let epoch = bytes(&v["heads"][0]);
+    let prekey = bytes(&v["prekey"]);
+    let now = ISSUED + 60;
+    let handle = prekey_handle(&prekey, bob, now, WEEK).unwrap();
+    let mut results = HashMap::new();
+    let mut take = |request: &[u8], stock: &mut Option<[u8; 32]>| {
+        let b = authenticated(request, 3510, "take", &signing(4)).ok_or("signature")?;
+        let t = u64::from_be_bytes(b[160..168].try_into().unwrap());
+        if b[..32] != alice
+            || b[32..64] != epoch
+            || b[64..96] != bob.0
+            || b[96..128] != bob.1
+            || now.abs_diff(t) > 60
+        {
+            return Err("context");
+        }
+        let id: [u8; 32] = b[128..160].try_into().unwrap();
+        let prefix = hash(&request[..request.len() - SIG]);
+        let (prior, result) = results.entry(id).or_insert_with(|| (prefix, stock.take()));
+        if *prior != prefix {
+            return Err("conflict");
+        }
+        Ok(*result)
+    };
+    let original = bytes(&v["take"]);
+    let request = |id: u8, time: u64| {
+        let mut p = original[..original.len() - SIG].to_vec();
+        p[161..193].fill(id);
+        p[193..].copy_from_slice(&time.to_be_bytes());
+        let sk = SigningKey::<MlDsa65>::from_seed(&[4; 32].into());
+        let sig: Signature<MlDsa65> = sk.sign(&input("take", &p));
+        p.extend_from_slice(&sig.encode());
+        p
+    };
+    let mut stock = None;
+    let before_refill = request(27, now);
+    assert_eq!(take(&before_refill, &mut stock), Ok(None));
+    stock = Some(handle);
+    assert_eq!(take(&before_refill, &mut stock), Ok(None));
+    assert_eq!(take(&request(27, now - 1), &mut stock), Err("conflict"));
+    assert_eq!(take(&request(28, now + 61), &mut stock), Err("context"));
+    assert_eq!(take(&request(29, now - 61), &mut stock), Err("context"));
+    assert_eq!(take(&original, &mut stock), Ok(Some(handle)));
+    assert_eq!(stock, None);
+    assert_eq!(take(&request(26, now), &mut stock), Ok(Some(handle)));
+    assert_eq!(take(&request(30, now - 60), &mut stock), Ok(None));
 }
