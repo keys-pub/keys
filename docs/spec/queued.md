@@ -10,7 +10,7 @@ Bob enables offline delivery on one Mac. Before going offline he publishes a sma
 
 For ongoing conversations Signal derives new message keys and mixes in fresh secrets. Its [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/#the-triple-ratchet-combining-secure-messaging-protocols-for-hybrid-security) combines the Double Ratchet with the [Sparse Post-Quantum Ratchet](https://signal.org/blog/spqr/). That state lets an established conversation continue without fetching a new bundle for each message.
 
-Keys borrows asynchronous one-time key distribution. Each independent Queued file or message consumes one signed X-Wing prekey per recipient. The [Keys envelope](messages.md#envelope) already wraps an independent random content key. Independent objects have no conversation ratchet, last-resort key or automatic healing. Stock is finite while offline. A [direct session invitation](sessions.md#setup) consumes one such prekey with separate authenticated flags and mode. Only an accepted session runs a Triple Ratchet. [Groups](groups.md) use dedicated MLS KeyPackages.
+Keys borrows asynchronous one-time key distribution. Each independent Queued file or message consumes one signed X-Wing prekey per recipient. The [Keys envelope](messages.md#envelope) already wraps an independent random content key. Independent objects have no conversation ratchet, last-resort key or automatic healing. Stock is finite while offline. [MLS conversations](groups.md) use dedicated KeyPackages, including for one-to-one chats. A signed Queued file can carry an invitation. The [Triple Ratchet experiment](sessions.md#setup) has a separate test-only setup envelope.
 
 ## 1. Prepare the receiving device
 

@@ -262,3 +262,184 @@ fn group_commit_conflict_requires_roster_reconfirmation() {
     assert_eq!(roster, ["Alice", "Bob"]);
     assert_ne!(draft, (epoch, roster));
 }
+
+// Application policy over MLS-provider-verified events, not an MLS wire decoder.
+// The proposal reference commits to the signed Add, including its exact KeyPackage.
+mod expansion {
+    type Id = [u8; 32];
+    type ProposalRef = [u8; 48]; // SHA-384 for the proposed suite
+    const ALICE: Id = [1; 32];
+    const BOB: Id = [2; 32];
+    const CAROL: Id = [3; 32];
+    const DIRECT: [u8; 2] = [1, 0];
+    const GROUP: [u8; 2] = [1, 1];
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Audience {
+        id: Id,
+        epoch: u64,
+        kind: [u8; 2],
+        members: Vec<Id>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct PendingAdd {
+        id: Id,
+        epoch: u64,
+        proposer: Id,
+        entrant: Id,
+        reference: ProposalRef,
+    }
+
+    // A provider extracts this shape only for one Add and one kind change
+    // with an UpdatePath. No other changes are allowed in this transition.
+    #[derive(Clone, Copy)]
+    struct Commit {
+        author: Id,
+        reference: Option<ProposalRef>,
+        next_kind: [u8; 2],
+    }
+
+    fn expand(parent: &Audience, add: PendingAdd, commit: Commit) -> Option<Audience> {
+        if parent.kind != DIRECT
+            || parent.members.len() != 2
+            || parent.id != add.id
+            || parent.epoch != add.epoch
+            || !parent.members.contains(&add.proposer)
+            || !parent.members.contains(&commit.author)
+            || add.proposer == commit.author
+            || parent.members.contains(&add.entrant)
+            || commit.reference != Some(add.reference)
+            || commit.next_kind != GROUP
+        {
+            return None;
+        }
+        let mut next = parent.clone();
+        next.epoch = parent.epoch.checked_add(1)?;
+        next.kind = GROUP;
+        next.members.push(add.entrant);
+        Some(next)
+    }
+
+    fn example() -> (Audience, PendingAdd, Commit) {
+        let id = [8; 32];
+        let reference = [9; 48];
+        (
+            Audience {
+                id,
+                epoch: 7,
+                kind: DIRECT,
+                members: vec![ALICE, BOB],
+            },
+            PendingAdd {
+                id,
+                epoch: 7,
+                proposer: ALICE,
+                entrant: CAROL,
+                reference,
+            },
+            Commit {
+                author: BOB,
+                reference: Some(reference),
+                next_kind: GROUP,
+            },
+        )
+    }
+
+    #[test]
+    fn two_authors_and_exact_proposal_required() {
+        let (direct, add, commit) = example();
+        for author in [ALICE, CAROL] {
+            assert!(expand(&direct, add, Commit { author, ..commit }).is_none());
+        }
+        for reference in [None, Some([7; 48])] {
+            assert!(expand(
+                &direct,
+                add,
+                Commit {
+                    reference,
+                    ..commit
+                }
+            )
+            .is_none());
+        }
+        for next_kind in [DIRECT, [1, 2], [2, 1]] {
+            assert!(expand(
+                &direct,
+                add,
+                Commit {
+                    next_kind,
+                    ..commit
+                }
+            )
+            .is_none());
+        }
+        for other in [
+            PendingAdd { id: [7; 32], ..add },
+            PendingAdd { epoch: 6, ..add },
+            PendingAdd {
+                proposer: CAROL,
+                ..add
+            },
+            PendingAdd {
+                entrant: BOB,
+                ..add
+            },
+        ] {
+            assert!(expand(&direct, other, commit).is_none());
+        }
+        let reversed = expand(
+            &direct,
+            PendingAdd {
+                proposer: BOB,
+                ..add
+            },
+            Commit {
+                author: ALICE,
+                ..commit
+            },
+        );
+        assert_eq!(reversed, expand(&direct, add, commit));
+        assert!(reversed.is_some());
+    }
+
+    #[test]
+    fn expansion_invalidates_private_draft_and_has_no_automatic_reverse() {
+        let (direct, add, commit) = example();
+        let draft_approval = direct.clone();
+        let mut group = expand(&direct, add, commit).unwrap();
+        assert_eq!(group.id, direct.id);
+        assert_eq!((group.epoch, group.kind), (8, GROUP));
+        assert_eq!(group.members, [ALICE, BOB, CAROL]);
+        assert_ne!(draft_approval, group);
+        let join_epoch = group.epoch;
+        let visible: Vec<_> = [6, 7, 8, 9]
+            .into_iter()
+            .filter(|e| *e >= join_epoch)
+            .collect();
+        assert_eq!(visible, [8, 9]);
+        // A later ordinary Remove changes membership only.
+        group.members.retain(|member| *member != CAROL);
+        group.epoch += 1;
+        assert_eq!(group.members, direct.members);
+        assert_eq!(group.kind, GROUP);
+        assert!(expand(
+            &group,
+            PendingAdd {
+                epoch: group.epoch,
+                ..add
+            },
+            commit
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn path_refresh_cancels_pending_expansion() {
+        let (mut direct, add, commit) = example();
+        direct.epoch += 1;
+        assert_eq!(expand(&direct, add, commit), None);
+        assert_eq!(direct.kind, DIRECT);
+        assert_eq!(direct.members, [ALICE, BOB]);
+    }
+}

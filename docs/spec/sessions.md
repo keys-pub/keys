@@ -1,6 +1,6 @@
-# Direct conversations with a Triple Ratchet
+# Triple Ratchet comparison profile
 
-**Experimental profile 01.** Use this for an ongoing conversation between two public identities, one device each. Keep [Queued](queued.md) as the default for independent messages and files. Use [MLS for groups](groups.md), even when a group temporarily has two members. Never reinterpret an existing thread when its size changes.
+**Separate experiment, disabled by default.** The proposed app uses [MLS for all chats](groups.md). Keep this two-person profile and its vectors to compare overhead, compromise recovery and implementation costs. Only a test build explicitly selecting this profile accepts its invitations and frames. No negotiation or fallback. Its state cannot turn into MLS state. To include another person, create an independent MLS group with fresh consent and no transferred content or keys.
 
 ## When a session helps
 

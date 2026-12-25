@@ -6,7 +6,7 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, offers, witnesses, direct frames and separate group credentials. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
+| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, offers, witnesses, separate MLS credentials and experimental Triple Ratchet frames. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
 | [X-Wing for file and setup keys](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
@@ -16,11 +16,14 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Use | Setup and steady state | Main tradeoff |
 | --- | --- | --- |
-| [Direct conversation](sessions.md) | One signed X-Wing invitation and encrypted acceptance. A Triple Ratchet then supplies message keys without a new allocation for every send. | Later fresh exchanges can restore confidentiality after a temporary compromise. Lost ratchet state or a persistent gap requires a new invitation. |
-| [Group conversation](groups.md) | One MLS group with a verified roster. Encrypt each message once and update the group when members join or leave. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
+| [One-to-one chat](groups.md) | Two people share an MLS group. Both must approve its first expansion. | Initial setup needs a KeyPackage and acceptance. A lost device requires a fresh conversation. |
+| [Add a third person](groups.md#expanding-a-direct-chat) | A single MLS commit changes the verified audience and moves the same thread to group mode. The newcomer starts at the new epoch. | The group ID links the two stages. Choose a separate group to keep the private conversation open. |
+| [Group chat](groups.md) | One MLS application ciphertext per message. Administrators manage later changes. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
 | [Independent transfer](messages.md) | A single encrypted object with no persistent conversation. | Requires a fresh prekey per Queued recipient. One failed object need not interrupt other deliveries. |
 
-Both chat profiles are opt-in and experimental. Conversation history, group membership and key state never migrate automatically between profiles. The same Rust core enforces identity, public freshness and storage policy.
+**Why one chat protocol?** MLS gives both sizes the same authentication, delivery, update and recovery machinery. The app can expand a two-person thread without a new handshake between the existing members or copying private history. MLS advances sender keys on each message. Recovery after a temporary compromise depends on fresh path updates and erasure. An active user's first send after 24 hours without a local update triggers a refresh. A quiet conversation can go longer without one.
+
+The [Triple Ratchet design](sessions.md) remains a separate experiment for comparison. It mixes new classical and post-quantum secrets through conversational traffic and needs a separate protocol for groups. It has no in-place upgrade to MLS. Do not enable it by default, automatically negotiate between protocols or use it as a fallback. Both approaches still need independent review.
 
 See the [native macOS requirements](macos.md) and [executable cross-language examples](conformance/README.md).
 
@@ -51,6 +54,6 @@ The hybrid suite **remains a draft**. The [IETF HPKE work](https://datatracker.i
 
 ## Release gates
 
-Require independent cryptographic review, a second implementation of history replay and delivery, direct session and MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, prekey exhaustion, crash-safe consumption and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
+Require independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, prekey exhaustion, crash-safe consumption and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
 
 The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.
