@@ -6,7 +6,7 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, witness receipts and MLS credentials. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
+| [ML-DSA-44 and SHA-384](history.md) | One signature parameter set and one full digest width for Keys and the selected MLS suite. | NIST signature category 2. Each public key is 1,312 bytes, each signature 2,420 bytes and each hash 48 bytes. |
 | [One HPKE suite for MLS and Archive](messages.md#suite) | X-Wing, HKDF-SHA384 and ChaCha20-Poly1305. The same AEAD also encrypts file chunks. | Keep archive keys separate from MLS. Each archive recipient adds 1,168 bytes. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
@@ -21,7 +21,7 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 | [One-to-one chat](groups.md) | Two people share an MLS group. Both must approve its first expansion. | An offline first contact needs a published KeyPackage. Opening the request requires acceptance. A lost device requires a fresh conversation. |
 | [Add a third person](groups.md#expanding-a-direct-chat) | A single MLS commit changes the verified audience and moves the same thread to group mode. The newcomer starts at the new epoch. | The group ID links the two stages. Choose a separate group to keep the private conversation open. |
 | [Group chat](groups.md) | One MLS application ciphertext per message. Administrators manage later changes. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
-| [Send a file](messages.md#mls-attachments) | Upload one encrypted object and send one 114-byte MLS application payload, even for an offline recipient. | A download needs the original message and object before expiry. |
+| [Send a file](messages.md#mls-attachments) | Upload one encrypted object and send one 130-byte MLS application payload, even for an offline recipient. | A download needs the original message and object before expiry. |
 | [Export an archive](messages.md#archive-envelope) | Create a portable encrypted copy that reopens outside a conversation. | Anyone with a matching archive secret can decrypt a saved copy later. |
 
 **Why MLS?** One protocol lets a private chat grow into a group without sharing earlier messages. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) for direct chats would add a second key-management system and require a protocol switch when someone joins.
@@ -30,11 +30,28 @@ See the [native macOS requirements](macos.md) and [executable cross-language exa
 
 ## Basis for the defaults
 
-NIST finalized [FIPS 203 for ML-KEM](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204 for ML-DSA](https://csrc.nist.gov/pubs/fips/204/final) in 2024. Use ML-KEM-768 and ML-DSA-65 for native Keys records. The [MLS suite](groups.md#cryptographic-profile) uses ML-DSA-44 internally. ML-DSA-65 keeps signing within a single standard, with less wire overhead than ML-DSA-87. Requiring a second classical signature on every administrative and witness action would add another verification path. Keep the hybrid hedge for confidentiality, where an observer can record encrypted files now and try to open them years later.
+Use the signature and hash choices from [MLS suite `0x0020`](groups.md#cryptographic-profile) across the Keys protocol. This leaves one signature parameter set and one digest width to implement, test and review in the application. Generate independent keys for each role. The hybrid KEM still combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519.
 
-The hybrid HPKE and MLS suites **remain drafts**. Review their [shared parameters](messages.md#suite) together before release. The [Swift fixtures](conformance/fixtures.swift) select the exact KEM, KDF and AEAD in CryptoKit. The [Rust checks](conformance/vectors.rs) verify their IDs and open the resulting archives. Production cryptography stays in Rust.
+**Signature tradeoff.** [FIPS 204 §4](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) assigns ML-DSA-44 to category 2 and ML-DSA-65 to category 3. This design accepts the lower margin for long-lived administrative, content and witness signatures to reduce key and signature sizes. MLS already uses ML-DSA-44. Two independent approvals protect against loss or theft of one key. They do not increase the algorithm's category. A category 3 requirement for durable signatures would justify retaining a second parameter set.
 
-**What stays separate?** SHA-256 keeps Keys identities, history links and file digests at 32 bytes. MLS uses full SHA-384 for its own hashes. Keep each standard's encodings intact. Sharing HPKE eliminates a second wrapping suite without changing these fields or reducing the strength of administrative signatures. The [MLS client](groups.md#cryptographic-profile) can still require other primitives for standards compliance.
+**Hash tradeoff.** Use full SHA-384 for Keys hashes, including IDs, history links, credentials, witness commitments, file digests and archive bindings. [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384 and 128 for SHA-256. A longer hash cannot compensate for a lower signature category. It adds 16 bytes per hash and can increase file hashing time. The 88-character identity fits the [90-character encoding limit](https://bips.dev/173/).
+
+| Encoded object | Earlier unpublished design | Protocol 1 |
+| --- | ---: | ---: |
+| Signing public key | 1,952 B | 1,312 B |
+| Raw signature | 3,309 B | 2,420 B |
+| Identity in Bech32m | 63 characters | 88 characters |
+| Creation frame with two approvals | 9,861 B | 7,475 B |
+| Recovery frame with two approvals | 15,717 B | 11,411 B |
+| Standalone signature record | 5,431 B | 3,982 B |
+| Keys credential inside MLS | 3,438 B | 2,613 B |
+| Attachment descriptor | 114 B | 130 B |
+| One witness request and response, 1 ID | 3,483 B | 2,658 B |
+| One witness request and response, 256 IDs | 21,843 B | 29,178 B |
+
+The earlier design used ML-DSA-65 for native signatures and SHA-256 for Keys hashes. Protocol 1 has no compatibility reader. A [witness batch](witnesses.md#one-request-for-one-or-more-identities) has one signature but two hashes per additional identity, so total request and response bytes grow relative to the earlier design at 27 identities. The figures exclude HTTP and history downloads. The file key, HPKE recipient slots and file chunk tags keep their existing sizes.
+
+**Scope.** Preserve SHAKE inside ML-DSA, SHA-3 and SHAKE inside the hybrid KEM, and standard MLS processing. Random message IDs and file keys stay 32 bytes. The [MLS client](groups.md#cryptographic-profile) still has standards obligations outside the selected suite. The hybrid HPKE and MLS suites **remain drafts**. Review their [shared parameters](messages.md#suite) before release. The [Swift fixtures](conformance/README.md) use OpenSSL for ML-DSA-44 and CryptoKit for hashing and encryption. Production cryptography stays in Rust.
 
 ## Why change the existing design?
 

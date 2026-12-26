@@ -2,10 +2,10 @@
 use super::*;
 
 fn signed(role: &str, seed: u8, body: &[u8]) -> Vec<u8> {
-    let sk = SigningKey::<MlDsa65>::from_seed(&[seed; 32].into());
+    let sk = SigningKey::<MlDsa44>::from_seed(&[seed; 32].into());
     let id = hash(&input("signer", &sk.verifying_key().encode()));
     let mut p = [id.as_slice(), &[VERSION], body].concat();
-    let signature: Signature<MlDsa65> = sk.sign(&input(role, &p));
+    let signature: Signature<MlDsa44> = sk.sign(&input(role, &p));
     p.extend_from_slice(&signature.encode());
     p
 }
@@ -13,28 +13,36 @@ fn signed(role: &str, seed: u8, body: &[u8]) -> Vec<u8> {
 #[test]
 fn mls_leaf_authority_and_roster_policy() {
     let v = fixtures();
-    let leaf = SigningKey::<ml_dsa::MlDsa44>::from_seed(&[33; 32].into())
-        .verifying_key()
-        .encode();
+    let leaf = signing(33).encode();
     let id = bytes(&v["identity"]);
     let epoch = bytes(&v["heads"][0]);
-    let credential = signed(
+    let credential = bytes(&v["credential"]);
+    let content = signing(4);
+    let authorized = |record: &[u8], key: &[u8], era: &[u8]| {
+        key.len() == PUBLIC_KEY
+            && key != content.encode().as_slice()
+            && authenticated(record, 2613, "mls-leaf", &content)
+                == Some([id.as_slice(), era, &hash(key)].concat().as_slice())
+    };
+    assert!(authorized(&credential, &leaf, &epoch));
+    assert!(!authorized(&credential, &leaf, &bytes(&v["heads"][4])));
+    assert!(!authorized(&credential, &[0; PUBLIC_KEY], &epoch));
+    assert!(authenticated(&credential, 2613, "content", &content).is_none());
+    assert!(authenticated(&credential, 2613, "mls-leaf", &signing(33)).is_none());
+
+    // This credential is correctly signed but reuses the authorizing key as the leaf.
+    let reused = signed(
         "mls-leaf",
         4,
-        &[id.as_slice(), &epoch, &hash(&leaf)].concat(),
+        &[id.as_slice(), &epoch, &hash(&content.encode())].concat(),
     );
-    let authorized = |key: &[u8], era: &[u8]| {
-        authenticated(&credential, 3438, "mls-leaf", &signing(4))
-            == Some([id.as_slice(), era, &hash(key)].concat().as_slice())
-    };
-    assert!(authorized(&leaf, &epoch));
-    assert!(!authorized(&leaf, &bytes(&v["heads"][4])));
-    assert!(!authorized(&[0; 1312], &epoch));
-    let alice: [u8; 32] = id.try_into().unwrap();
+    assert!(authenticated(&reused, 2613, "mls-leaf", &content).is_some());
+    assert!(!authorized(&reused, &content.encode(), &epoch));
+    let alice: HashBytes = id.try_into().unwrap();
     let bob = bob_at_creation(&v).0;
-    let carol = [34; 32];
+    let carol = [34; HASH_LEN];
     let members = [alice, bob, carol];
-    let can_remove = |sender, remove: &[[u8; 32]]| {
+    let can_remove = |sender, remove: &[HashBytes]| {
         let admins = [alice, bob];
         members.contains(&sender)
             && admins.contains(&sender)
@@ -71,7 +79,7 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
         let mut body = [commitment.as_slice(), &2u16.to_be_bytes()].concat();
         for (j, (_, head)) in ordered.iter().enumerate() {
             if i >= 5 - j as u8 {
-                body.extend_from_slice(&[0; 40]);
+                body.extend_from_slice(&[0; ENTRY]);
             } else {
                 body.extend_from_slice(&1u64.to_be_bytes());
                 body.extend_from_slice(head);
@@ -84,9 +92,9 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
         changed[1] ^= 1;
         assert!(witness_entries(&changed, &receipt, &key).is_none());
         let mut swapped = request.clone();
-        swapped[35..].rotate_left(32);
+        swapped[35..].rotate_left(HASH_LEN);
         assert!(witness_entries(&swapped, &receipt, &key).is_none());
-        for (j, entry) in entries.chunks_exact(40).enumerate() {
+        for (j, entry) in entries.chunks_exact(ENTRY).enumerate() {
             if entry[..8] == 1u64.to_be_bytes() && entry[8..] == ordered[j].1 {
                 seen[j] |= 1 << i;
             }
@@ -101,7 +109,7 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
     let request_for = |count: u16| {
         let mut r = [&[VERSION][..], &[35; 32], &count.to_be_bytes()].concat();
         for i in 0..count {
-            r.extend_from_slice(&[0; 30]);
+            r.extend_from_slice(&[0; HASH_LEN - 2]);
             r.extend_from_slice(&i.to_be_bytes());
         }
         r
@@ -115,10 +123,11 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
             &[commitment.as_slice(), &count.to_be_bytes(), entries].concat(),
         )
     };
-    let mut entries = vec![0; 40 * 256];
+    let mut entries = vec![0; ENTRY * 256];
     let full = receipt(&request, 256, &entries);
-    assert_eq!(request.len(), 8227);
-    assert_eq!(7 * full.len(), 95_312);
+    assert_eq!(request.len(), 12_323);
+    assert_eq!(full.len(), 16_855);
+    assert_eq!(7 * full.len(), 117_985);
     assert_eq!(
         witness_entries(&request, &full, &key),
         Some(entries.as_slice())
@@ -130,13 +139,13 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
     // to an abstention. A malformed last entry invalidates the entire receipt.
     assert!(witness_entries(&request, &receipt(&request, 255, &entries), &key).is_none());
     let mut duplicate = request.clone();
-    duplicate.copy_within(35..67, 67);
+    duplicate.copy_within(35..35 + HASH_LEN, 35 + HASH_LEN);
     assert!(witness_entries(&duplicate, &receipt(&duplicate, 256, &entries), &key).is_none());
     *entries.last_mut().unwrap() = 1;
     assert!(witness_entries(&request, &receipt(&request, 256, &entries), &key).is_none());
     for count in [0u16, 257] {
         let invalid = request_for(count);
-        let signed = receipt(&invalid, count, &vec![0; 40 * usize::from(count)]);
+        let signed = receipt(&invalid, count, &vec![0; ENTRY * usize::from(count)]);
         assert!(witness_entries(&invalid, &signed, &key).is_none());
     }
 }
@@ -164,11 +173,11 @@ fn group_commit_conflict_requires_roster_reconfirmation() {
 // Application policy over MLS-provider-verified events, not an MLS wire decoder.
 // The proposal reference commits to the signed Add, including its exact KeyPackage.
 mod expansion {
-    type Id = [u8; 32];
+    use super::{HashBytes as Id, HASH_LEN};
     type ProposalRef = [u8; 48]; // SHA-384 for the proposed suite
-    const ALICE: Id = [1; 32];
-    const BOB: Id = [2; 32];
-    const CAROL: Id = [3; 32];
+    const ALICE: Id = [1; HASH_LEN];
+    const BOB: Id = [2; HASH_LEN];
+    const CAROL: Id = [3; HASH_LEN];
     const DIRECT: [u8; 2] = [1, 0];
     const GROUP: [u8; 2] = [1, 1];
 
@@ -220,7 +229,7 @@ mod expansion {
     }
 
     fn example() -> (Audience, PendingAdd, Commit) {
-        let id = [8; 32];
+        let id = [8; HASH_LEN];
         let reference = [9; 48];
         (
             Audience {
@@ -273,7 +282,10 @@ mod expansion {
             .is_none());
         }
         for other in [
-            PendingAdd { id: [7; 32], ..add },
+            PendingAdd {
+                id: [7; HASH_LEN],
+                ..add
+            },
             PendingAdd { epoch: 6, ..add },
             PendingAdd {
                 proposer: CAROL,

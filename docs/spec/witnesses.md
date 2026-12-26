@@ -2,7 +2,7 @@
 
 A valid signature cannot tell a client whether a newer event exists. Public identities use **five matching fresh receipts from seven independent witnesses**. Each witness stores and serves full public histories. A directory is a search index and optional mirror. A known identity can still be checked when the directory and two witnesses are offline if the remaining five agree.
 
-Provision seven distinct operator origins and ML-DSA-65 public keys with the app, outside the directory. Count each operator once. Use independent credentials, infrastructure and administration. Multiple replicas can serve an operator only with one consistent durable state and one vote. An operator unable to establish its latest committed state must stop voting. No ad hoc replacement, threshold reduction, or combining votes from different trust sets. A deployment needs a reviewed set transition before changing the pinned set.
+Provision seven distinct operator origins and ML-DSA-44 public keys with the app, outside the directory. Count each operator once. Use independent credentials, infrastructure and administration. Multiple replicas can serve an operator only with one consistent durable state and one vote. An operator unable to establish its latest committed state must stop voting. No ad hoc replacement, threshold reduction, or combining votes from different trust sets. A deployment needs a reviewed set transition before changing the pinned set.
 
 ## Transport
 
@@ -10,7 +10,7 @@ Use authenticated HTTPS with no redirects or credentials, identity content encod
 
 | Request | Response |
 | --- | --- |
-| `GET /protocol/1/history/I/roots` | 200 with exactly the 5,856-byte initial descriptor. Recompute I. |
+| `GET /protocol/1/history/I/roots` | 200 with exactly the 3,936-byte initial descriptor. Recompute I. |
 | `GET /protocol/1/history/I/N` | 200 with one [frame](history.md), at most 16,384 bytes. Check ID and position against path. |
 | `PUT /protocol/1/history/I/N` | For N=1 send the descriptor followed by one frame, otherwise one frame. Verify, then append atomically against durable state. Return 201 on creation, 200 for a verified identical prefix at the same position, 409 on conflict or gap, 400 for invalid data and 413 for excess length. |
 | `GET /protocol/1/users/{service}/{name}` | 200 with a JSON array of at most 100 distinct candidate IDs, at most 16 KiB. Exact lowercase GitHub or HTTPS lookup only. No evidence of ownership, uniqueness or completeness. |
@@ -22,19 +22,19 @@ Unknown history resources return 404. An absence never establishes an empty hist
 
 Use one format for every check. By default send a separate request with count 1 per identity. With explicit consent, group previously pinned identities into one request to reduce signing and bandwidth costs. This reveals associations between contacts to each witness. Never include group IDs, administrator roles or names. Separate requests can still be correlated by timing and origin.
 
-For each request generate a fresh random 32-byte challenge. Send identical bytes to all seven operators in parallel. Use a 30-second monotonic deadline from challenge creation. Never import cached receipts into a new round or combine rounds. Require 1–256 distinct raw IDs in strictly increasing byte order. Reject invalid versions, counts, order and lengths.
+For each request generate a fresh random 32-byte challenge. Send identical bytes to all seven operators in parallel. Use a 30-second monotonic deadline from challenge creation. Never import cached receipts into a new round or combine rounds. Require 1–256 distinct 48-byte raw IDs in strictly increasing byte order. Reject invalid versions, counts, order and lengths.
 
 ```
 R = 01 || challenge[32] || u16(count) || I[0] || ... || I[count-1]
-entry[i] = u64(seq[i]) || head[i][32]
-P = witnessKeyID[32] || 01 || H(D("batch-request") || R) || u16(count) ||
+entry[i] = u64(seq[i]) || head[i][48]
+P = witnessKeyID[48] || 01 || H(D("batch-request") || R) || u16(count) ||
     entry[0] || ... || entry[count-1]
-receipt = P || ML-DSA-65.Sign(witnessSecret, D("witness-batch") || P)
+receipt = P || ML-DSA-44.Sign(witnessSecret, D("witness-batch") || P)
 ```
 
-Use the same domains for count 1. A request is exactly `35 + 32*count` bytes. Each operator returns its latest durable observations in request order. A missing history has an entry of 40 zero bytes and casts no vote. Reject any other entry with sequence zero. There is no atomic snapshot across histories.
+Use the same domains for count 1. A request is exactly `35 + 48*count` bytes. Each operator returns its latest durable observations in request order. A missing history has an entry of 56 zero bytes and casts no vote. Reject any other entry with sequence zero. There is no atomic snapshot across histories.
 
-1. Compute the exact receipt length `3376 + 40*count` from the **local request**. For one ID this gives 67 request bytes and 3,416 response bytes. Check length, pinned signer ID and version, then [authenticate the entire prefix](history.md#2-verify-before-decoding) before reading any body field.
+1. Compute the exact receipt length `2519 + 56*count` from the **local request**. For one ID this gives 83 request bytes and 2,575 response bytes. At 256 IDs the limits are 12,323 and 16,855 bytes respectively. The 16 KiB history frame bound applies only to frames. Check length, pinned signer ID and version, then [authenticate the entire prefix](history.md#2-verify-before-decoding) before reading any body field.
 2. Match the signed commitment to the exact request, including its challenge and ordered IDs. Check the signed count. Reject the entire receipt on any mismatch or malformed entry before counting votes.
 3. Require **five distinct pinned operators agreeing on the same positive sequence and head per identity**. Deduplicate by operator within the round. Count votes independently for each ID. Different IDs can reach quorum with different operators. An unsupported outlier cannot veto a quorum. Investigate a validated conflicting history.
 

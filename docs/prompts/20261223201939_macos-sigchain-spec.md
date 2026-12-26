@@ -134,3 +134,11 @@ Could we use the same HPKE ciphersuite that MLS uses for Archive too to simplify
 ## Delegated shared HPKE and simplification verification
 
 Monitor the latest shared HPKE and witness simplification commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on a common signature and hash profile
+
+Could we use ML-DSA-44 and SHA-384 everywhere too? What would the tradeoffs be? Remember we don't need compatibility with anything.
+
+## Delegated common signature and hash verification
+
+Monitor the latest ML-DSA-44 and SHA-384 commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

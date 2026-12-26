@@ -18,24 +18,24 @@ Use MLS 1.0 per [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420.html) with the
 
 This restriction governs Keys traffic. [RFC 9420 §17.1](https://www.rfc-editor.org/rfc/rfc9420.html#section-17.1) still requires a conforming MLS client to implement classical suite `0x0001`. Never select it for a Keys group or retry with another suite. If the pinned profile is unavailable, disable group creation and joining. Review assignment and any changes before release.
 
-This is a deliberate exception to ML-DSA-65 for Keys signatures. Suite `0x0021` provides ML-DSA-65 but uses pure ML-KEM-768. The draft's hybrid suite keeps both KEM components at the cost of a separate ML-DSA-44 key and a lower signature parameter set inside MLS. Keys authorizes each fresh MLS signing key with the existing ML-DSA-65 content key. This does not raise the security level of individual MLS signatures.
+Keys uses the same pure ML-DSA-44 signature algorithm and full SHA-384 hash as this suite. Preserve the [MLS signature input](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#section-4) and empty FIPS context. Authorize each fresh leaf signing key with a separate content key. Never use a Keys content, administrative or witness key as an MLS leaf key.
 
 ### Device credentials
 
-Use [MLS basic credentials](https://www.rfc-editor.org/rfc/rfc9420.html#section-5.3) with exactly the following 3,438 bytes as the opaque identity. K, I, D and H follow the [Keys encoding](history.md#1-identity-and-authority). The working epoch is a Keys history hash. The MLS epoch is a separate group counter.
+Use [MLS basic credentials](https://www.rfc-editor.org/rfc/rfc9420.html#section-5.3) with exactly the following 2,613 bytes as the opaque identity. K, I, D and H follow the [Keys encoding](history.md#1-identity-and-authority). The working epoch is a Keys history hash. The MLS epoch is a separate group counter.
 
 ```
-P = K[32] || 01 || I[32] || workingEpoch[32] || H(leafSignaturePublicKey)[32]
-credential = P || ML-DSA-65.Sign(contentSecret, D("mls-leaf") || P)
+P = K[48] || 01 || I[48] || workingEpoch[48] || H(leafSignaturePublicKey)[48]
+credential = P || ML-DSA-44.Sign(contentSecret, D("mls-leaf") || P)
 ```
 
-Obtain the candidate identity and authorized key independently from the selected contact or a bounded roster supplied for review. Check K, length, version and signature before reading the rest of P. Match I, epoch and the exact MLS-encoded leaf signing public key hash. Require the corresponding MLS signature checks too. No directory label, server account or possession of a Basic credential alone grants membership. Reject duplicate identities, duplicate leaf keys, expired packages, unsupported capabilities and any unexpected suite. Generate separate MLS signing, leaf encryption and init secrets. Never reuse archive keys or application secrets.
+Obtain the candidate identity and authorized key independently from the selected contact or a bounded roster supplied for review. Check K, length, version and signature before reading the rest of P. Match I, epoch and the hash of the raw 1,312-byte leaf signing public key (no vector length). Reject reuse of the authorizing key as the leaf, even with a valid credential. Require the corresponding MLS signature checks too. No directory label, server account or possession of a Basic credential alone grants membership. Reject duplicate identities, duplicate leaf keys, expired packages, unsupported capabilities and any unexpected suite. Generate separate MLS signing, leaf encryption and init secrets. Never reuse archive keys or application secrets.
 
 MLS framing and tree processing require a bounded protocol decoder. Use an established provider for all TreeKEM, transcript, proposal, path, signature, key schedule and confirmation checks. Isolate speculative decoding from committed state. Never interpret application bytes, act on proposed changes or display a sender until all relevant authentication and policy checks pass.
 
 ## Creation and permissions
 
-Define a canonical policy manifest. Use unsigned big-endian fields, 32 random bytes per group, and 1–8 strictly increasing distinct identity IDs as administrators. Include the creator. Use initialKind `00` for direct and `01` for group. Direct requires exactly the two intended participants as administrators, including the invitee before joining. No third identity may be named in that founding policy. The random value makes a new group even with the same administrators.
+Define a canonical policy manifest. Use unsigned big-endian fields, 32 random bytes per group, and 1–8 strictly increasing distinct 48-byte identity IDs as administrators. Include the creator. Use initialKind `00` for direct and `01` for group. Direct requires exactly the two intended participants as administrators, including the invitee before joining. No third identity may be named in that founding policy. The group ID is the full 48-byte hash. The random value makes a new group even with the same administrators.
 
 ```
 policy = 01 || initialKind[1] || random[32] || u8(adminCount) || adminI[0] || ... || adminI[last]
@@ -85,7 +85,7 @@ Use a store-and-forward service with an append-only ordered stream per group. Id
 
 Before joining or committing, verify all resulting public identities with [witnesses](witnesses.md). For a removal, verify the current committer and surviving roster without requiring a removed identity to cooperate. During active use refresh the roster in parallel within the 30-second authorization window. Share each verified identity result across active groups for that window only. Require current results for the full roster before sending. Check the sender and local device before presenting a current authenticated message. Block current use on missing quorum or stale membership, allow catch-up and queue intent. Neither peer presence nor proof-site traffic per message is required for pinned IDs.
 
-For a full 256-member refresh, [one request per witness](witnesses.md#one-request-for-one-or-more-identities) reduces seven operators’ combined response bodies from about 5.8 MiB to 93 KiB. Requests add about 56 KiB. These estimates exclude transport and history catch-up. They have not been benchmarked. Batching reveals associations between contacts to each operator. Refresh only active groups, coalesce duplicate checks, bound concurrency and measure this cost before choosing the release size limit. MLS removes per-recipient encryption work for ordinary messages. Witness lookups and service fan-out still scale with membership.
+For a full 256-member refresh, [one request per witness](witnesses.md#one-request-for-one-or-more-identities) reduces seven operators’ combined response bodies from about 4.4 MiB to 115 KiB. The seven combined requests add about 84 KiB. These estimates exclude transport and history catch-up. They have not been benchmarked. Batching reveals associations between contacts to each operator. Refresh only active groups, coalesce duplicate checks, bound concurrency and measure this cost before choosing the release size limit. MLS removes per-recipient encryption work for ordinary messages. Witness lookups and service fan-out still scale with membership.
 
 ## Content and limits
 
@@ -96,11 +96,11 @@ Use MLS application data `01 || u8(type) || messageID[32] || body`. Generate a f
 | `01` Text | 1–65,535 bytes of UTF-8 | Display as plain text. |
 | `02` Reply | 32-byte parent ID then text under the same limit | Show an unknown, ambiguous or pre-membership parent as unavailable. Never fetch previous epochs to fill a reply. |
 | `03` Leave request | Empty | Group only. The sender requests their own removal. Only an administrator's commit changes membership. |
-| `04` File | Remaining 80 bytes of the [114-byte descriptor](messages.md#descriptor-and-object) | Send the common prefix only once. The encrypted object is outside the MLS backlog quota. |
+| `04` File | Remaining 96 bytes of the [130-byte descriptor](messages.md#descriptor-and-object) | Send the common prefix only once. The encrypted object is outside the MLS backlog quota. |
 | `05` Group invitation | `u16(policyLength)`, `policy`, `u16(count)`, `sortedIDs` in that order | Established direct chat only. The proposed result is always a group, including expansion of a direct chat. |
 | `06` Acceptance | `invitationMessageID[32]` followed by `KeyPackage` | Established direct chat only. Include exactly one MLS-encoded package through end of input. |
 
-For invitations, require the exact founding policy above and derive the group ID from it. Require 2–256 distinct 32-byte IDs in increasing byte order, including both direct peers. Match an acceptance to one outstanding invitation on that channel and verify the accepted identity, package and roster before proposing membership. A changed invitation requires renewed approval. These controls carry no file keys or history.
+For invitations, require the exact founding policy above and derive the group ID from it. Require 2–256 distinct 48-byte IDs in increasing byte order, including both direct peers. Match an acceptance to one outstanding invitation on that channel and verify the accepted identity, package and roster before proposing membership. A changed invitation requires renewed approval. These controls carry no file keys or history.
 
 Use empty MLS authenticated data. No application data in Welcome or handshake extensions.
 

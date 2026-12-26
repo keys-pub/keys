@@ -25,20 +25,20 @@ Require ML-KEM encapsulation key validation and strict X25519 public input check
 Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. An epoch is the head hash of the create, rotate or recovery frame installing the working keys. K is the content signing key ID. I is the permanent identity ID.
 
 ```
-P = K[32] || 01 || signingPublicKey[1952] || I[32] || epoch[32] ||
-    mode[1] || binding[32] || u64(len(M)) || H(M)
-S = P || ML-DSA-65.Sign(contentSecret, D("content") || P)
+P = K[48] || 01 || signingPublicKey[1312] || I[48] || epoch[48] ||
+    mode[1] || binding[48] || u64(len(M)) || H(M)
+S = P || ML-DSA-44.Sign(contentSecret, D("content") || P)
 ```
 
-S is exactly **5,431 bytes**. Only the following contexts are valid.
+S is exactly **3,982 bytes**. Only the following contexts are valid.
 
 | Context | Object | Mode | Binding |
 | --- | --- | --- | --- |
-| Detached with separate original | `S` | `00` | 32 zero bytes |
-| Attached | `M` followed by `S` | `00` | 32 zero bytes |
+| Detached with separate original | `S` | `00` | 48 zero bytes |
+| Attached | `M` followed by `S` | `00` | 48 zero bytes |
 | Signed archive, inside encryption | `M` followed by `S` | `01` | `H(header)` |
 
-For an attached object, split off the final 5,431 bytes after bounding the stream. Check the fixed ID, version, public key and trailer. Recompute K and compare any expected signer. Verify the received prefix under the content domain **before** reading I, epoch, mode, binding, length or digest. Hashing opaque input while streaming is allowed. Require exact context, length and digest over the same immutable bytes. Release no content before all checks are complete.
+For an attached object, split off the final 3,982 bytes after bounding the stream. Check the fixed ID, version, public key and trailer. Recompute K and compare any expected signer. Verify the received prefix under the content domain **before** reading I, epoch, mode, binding, length or digest. Hashing opaque input while streaming is allowed. Require exact context, length and digest over the same immutable bytes. Release no content before all checks are complete.
 
 Match I to the expected identity. Require an authenticated epoch authorizing exactly the signing key before attributing the result to I. A standalone valid signature without history establishes the signing key only. A superseded key might have signed after losing authority. Report historical authorization separately from a current identity. Absent a trusted timestamp, do not infer signing time. Never trigger unsolicited contact or proof requests on file open.
 
@@ -50,20 +50,20 @@ This is a Keys application format. The [MLS attachments proposal](https://datatr
 
 ### Descriptor and object
 
-Use [Keys binary conventions](history.md#1-identity-and-authority). Let G be the 32-byte MLS group ID, e the sending MLS epoch and I the identity authorized for the authenticated sending leaf in that epoch. Use the original MLS context when receiving, including during catch-up. L counts the original plaintext bytes. Use a random 32-byte message ID and fresh random 32-byte content key C per attachment. The creation time is unsigned Unix time in seconds.
+Use [Keys binary conventions](history.md#1-identity-and-authority). Let G be the 48-byte MLS group ID, e the sending MLS epoch and I the identity authorized for the authenticated sending leaf in that epoch. Use the original MLS context when receiving, including during catch-up. L counts the original plaintext bytes. Use a random 32-byte message ID and fresh random 32-byte content key C per attachment. The creation time is unsigned Unix time in seconds.
 
 ```
 prefix     = 01 || 04 || messageID[32] || u64(L) || u64(created)
 B          = H(D("attachment") || G || u64(e) || I || prefix)
 blob       = chunks(C, B, file)
-descriptor = prefix || C[32] || H(blob)[32]
+descriptor = prefix || C[32] || H(blob)[48]
 ```
 
-The descriptor is the entire 114-byte MLS application payload, including the common version, type and message ID. Never put the key in public authenticated data, a URL, a log, a preview or a server-visible header. Never interpret untrusted names, paths or fetch targets. Use the [shared chunk format](#file-chunks). Check the ciphertext digest even after successful decryption. Anyone holding C could generate valid chunk tags, but only the authenticated descriptor identifies the bytes sent.
+The descriptor is the entire 130-byte MLS application payload, including the common version, type and message ID. Never put the key in public authenticated data, a URL, a log, a preview or a server-visible header. Never interpret untrusted names, paths or fetch targets. Use the [shared chunk format](#file-chunks). Check the ciphertext digest even after successful decryption. Anyone holding C could generate valid chunk tags, but only the authenticated descriptor identifies the bytes sent.
 
 ### Send and receive
 
-1. **Prepare.** Pin group ID, kind, epoch, sender and audience in the send confirmation. Finish any required path refresh first. Encrypt to private staging, hash the exact ciphertext and upload it to the configured store. No plaintext upload. Use authenticated HTTPS with no redirects or content transformations. Address immutable objects by lowercase hex of H(blob) at `/protocol/1/files/{digest}`. A PUT must match that digest, return 201 for a new object or 200 for an identical retry, and never overwrite different bytes. GET returns exactly the object or 404. Limit storage and bandwidth per account. The store learns sizes, access times and request associations.
+1. **Prepare.** Pin group ID, kind, epoch, sender and audience in the send confirmation. Finish any required path refresh first. Encrypt to private staging, hash the exact ciphertext and upload it to the configured store. No plaintext upload. Use authenticated HTTPS with no redirects or content transformations. Address immutable objects by the 96 lowercase hex characters of H(blob) at `/protocol/1/files/{digest}`. A PUT must match that digest, return 201 for a new object or 200 for an identical retry, and never overwrite different bytes. GET returns exactly the object or 404. Limit storage and bandwidth per account. The store learns sizes, access times and request associations.
 2. **Send.** Recheck the [MLS roster and witness requirements](groups.md#freshness-and-performance) before issuing the descriptor. If epoch or membership changed, abandon the upload and start with a new C, ID and object after reconfirmation. Publish only after successful upload. On cancellation or a changed audience destroy the unsent key and private staging data. Atomically advance MLS state with the exact encrypted outbox message, then erase C and transient copies. An uncertain submission retries identical ciphertext only. Reconcile by item ID before replacing a pending send. Expire orphaned uploads. The store cannot extend authorization.
 3. **Receive.** Only process the descriptor after MLS authentication and replay checks. Validate type, exact size, time and L. For a valid, unexpired descriptor, persist the pending key separately under device-bound, independently disposable protection in the same transaction as the MLS state advance. Keep keys and unredacted descriptors out of message history, backups and sync. Save only the metadata needed for display outside the protected pending entry. Never keep old MLS secrets for downloads. Mark expired or malformed descriptors unavailable and retain no key. Consume the authenticated MLS message without fetching the object or stalling the stream.
 4. **Download.** On explicit user action, fetch by the verified digest from the configured store. Stream to protected staging. Check the exact byte count, chunk authentication, digest, expiry and EOF before releasing anything. A failed transfer may retry the same immutable object while the key remains. On lock or cancellation wipe unwrapped secrets and incomplete plaintext. Store temporary plaintext only under a fresh memory-only staging key. Prevent concurrent saves for the same pending key. Never expose a partial result. On successful save erase the pending key and staging material. Declining, leaving, losing membership or resetting the device also clears pending keys.
@@ -98,7 +98,7 @@ Index from zero. Each slot is 1,168 bytes. Count, length and signature presence 
 
 ## File chunks
 
-For both formats use the B value from that format and a unique content key per object. Split T into consecutive 1,048,576-byte chunks. At an exact positive multiple the last chunk is full. Empty T has one empty chunk. For zero-based index j set `final` to `01` only for the last chunk and `00` otherwise.
+For both formats use the full 48-byte B value from that format and a unique content key per object. Split T into consecutive 1,048,576-byte chunks. At an exact positive multiple the last chunk is full. Empty T has one empty chunk. For zero-based index j set `final` to `01` only for the last chunk and `00` otherwise.
 
 ```
 nonce[j]  = 00000000 || u64(j)             # four zero bytes then eight bytes
@@ -109,7 +109,7 @@ chunks(C, B, T) = chunk[0] || ... || chunk[last]
 
 Each ciphertext ends with its tag. Never reuse C to modify or resume encryption. A retry may copy unchanged ciphertext. Never reuse a key between an attachment and an archive. Fresh encryption must always use fresh randomness.
 
-For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted payload length is `n + 16*q`. Check arithmetic and EOF. For attachments n is L. For signed Archive n includes the additional 5,431 bytes.
+For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted payload length is `n + 16*q`. Check arithmetic and EOF. For attachments n is L. For signed Archive n includes the additional 3,982 bytes.
 
 ## Opening an archive
 
