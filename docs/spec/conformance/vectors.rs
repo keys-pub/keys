@@ -183,7 +183,9 @@ fn any_two_current_admins_can_recover() {
     admins.sort_by_key(|k| k.verifying_key().encode());
     let keys = roots(1);
     let id = identity(&keys);
-    let recovery = bytes(&fixtures()["history"][4]);
+    let v = fixtures();
+    let recovery = bytes(&v["history"][4]);
+    let original_head = bytes(&v["heads"][4]);
     let end = recovery.len() - 2 * SIG;
     for (mask, lo, hi) in [(3, 0, 1), (5, 0, 2), (6, 1, 2)] {
         // Alternative proposals at the same checkpoint. Only one can be published.
@@ -196,6 +198,9 @@ fn any_two_current_admins_can_recover() {
             f.extend_from_slice(&sig.encode());
         }
         assert_eq!(receive(&f, &id, &keys, |body| body[HISTORY_OP]), Some(7));
+        // Re-signing the same prefix preserves its head. Changing the signer mask does not.
+        let head = hash(&input("head", &f[..end]));
+        assert_eq!(head.as_slice() == original_head, mask == 3);
         assert!(receive(&f, &id, &roots(6), |_| ()).is_none());
         f.copy_within(end..end + SIG, end + SIG);
         assert!(receive(&f, &id, &keys, |_| ()).is_none());

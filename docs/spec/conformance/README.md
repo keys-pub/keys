@@ -72,6 +72,7 @@ The fixtures cover selected bytes and quorum arithmetic. The following require a
 
 | Area | Required behavior |
 | --- | --- |
+| Signing providers | Verify that each production key generator meets the 192-bit strength requirement for ML-DSA-44. Test that random source failures stop key generation and hedged signing. Public seeds and deterministic Rust test signatures exercise encoding and verification only. |
 | [History](../history.md) | Reject correctly signed invalid transitions, repeated key components, wrong predecessor, stale approvals and events after retirement. Preserve the prior checkpoint on failure. |
 | [Witnesses](../witnesses.md) | Continue with the directory and two operators down. Block with three operators down. Reject duplicate votes, expired receipts and rollback. Relay partial writes after a crash and freeze on a verified fork. |
 | [Attachments](../messages.md#mls-attachments) | Test a first contact offline, missing or reused KeyPackage, decline before download, stale descriptor after a roster change, interrupted uploads, quota limits, expiry across restart, failed save and key erasure. Do not block later messages on a missing file. |

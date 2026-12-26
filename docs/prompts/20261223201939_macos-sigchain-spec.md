@@ -142,3 +142,7 @@ Could we use ML-DSA-44 and SHA-384 everywhere too? What would the tradeoffs be? 
 ## Delegated common signature and hash verification
 
 Monitor the latest ML-DSA-44 and SHA-384 commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Delegated follow-up on signature key generation
+
+The PR now includes the FIPS 204 key generation requirement and a history head check. Monitor the new head of keys-pub/keys PR #176 through all checks, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes and monitor the resulting head again. Do not merge or change settings. Report the final SHA and results. This prompt is already logged.

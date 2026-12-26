@@ -6,6 +6,8 @@
 
 An identity has **three independent administrative keys**. Any two can jointly authorize one history change. These are two ordinary [ML-DSA-44 signatures](https://csrc.nist.gov/pubs/fips/204/final), individually verified. There is no shared private key, reconstructed seed or new threshold cryptography. Generate the keys on separate signing devices or isolated offline environments using independent OS randomness. Never derive them from a common recovery seed or put two under the same unlock credential, device, sync or backup authority.
 
+For **every ML-DSA-44 role**, including witnesses and MLS leaves, generate a fresh 32-byte seed with an approved random bit generator providing at least 192 bits of security strength. Keys requires this to retain category 2 under [FIPS 204 §3.6.1](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf). A generator providing 128 to less than 192 bits reduces the claim to category 1. Verify the generator and its configuration when selecting a provider. Seed length alone cannot establish its strength. Stop key generation or signing if the required randomness is unavailable.
+
 ```
 R0 = pk[0] || pk[1] || pk[2]           # initial descriptor, 3,936 bytes
 I  = H(D("identity") || 01 || R0)       # permanent 48-byte identity ID
