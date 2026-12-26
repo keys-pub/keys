@@ -68,14 +68,14 @@ func authorities(_ start: UInt8) throws -> [TestSigner] {
 func descriptor(_ keys: [TestSigner]) -> Data {
     keys.reduce(Data()) { $0 + $1.publicKey }
 }
-func identity(_ keys: [TestSigner]) -> Data {
+func rootHash(_ keys: [TestSigner]) -> Data {
     hash(domain("identity") + Data([1]) + descriptor(keys))
 }
 func working(_ n: UInt8) throws -> Data {
     try TestSigner(n).publicKey + recipient(n+1).rawRepresentation
 }
 func keyID(_ sk: TestSigner) -> Data {
-    hash(domain("signer") + sk.publicKey)
+    hash(domain("signer") + sk.publicKey).prefix(32)
 }
 func record(_ role: String, _ sk: TestSigner, _ body: Data) throws -> Data {
     let p = keyID(sk) + Data([1]) + body
@@ -85,9 +85,11 @@ func record(_ role: String, _ sk: TestSigner, _ body: Data) throws -> Data {
 let zeroDigest = Data(repeating: 0, count: 48)
 let original = try authorities(1)
 let replacement = try authorities(6)
-let alice = identity(original)
+let aliceRoot = rootHash(original)
+let alice = aliceRoot.prefix(32)
 let bobRoots = try authorities(14)
-let bob = identity(bobRoots)
+let bobRoot = rootHash(bobRoots)
+let bob = bobRoot.prefix(32)
 func history(_ id: Data, _ keys: [TestSigner], _ seq: Int, _ prev: Data,
              _ op: UInt8, _ arg: Data) throws -> Data {
     let p = id + Data([1, 3]) + number(seq) + prev + Data([op]) + arg
@@ -102,13 +104,13 @@ let events: [(UInt8, Data)] = try [
 ]
 var chain = [Data]()
 for (i, event) in events.enumerated() {
-    let prev = chain.last.map(head) ?? zeroDigest
+    let prev = chain.last.map(head) ?? aliceRoot
     chain.append(try history(alice, i < 5 ? original : replacement, i+1, prev, event.0, event.1))
 }
 let epoch = head(chain[0])
 let leafKey = try TestSigner(33).publicKey
 let credential = try record("mls-leaf", TestSigner(4), alice + epoch + hash(leafKey))
-let bobCreate = try history(bob, bobRoots, 1, zeroDigest, 5, working(17))
+let bobCreate = try history(bob, bobRoots, 1, bobRoot, 5, working(17))
 let countOne = Data([0, 1])
 let request = Data([1]) + seed(21) + countOne + alice
 let requestHash = hash(domain("batch-request") + request)
@@ -137,12 +139,12 @@ func chunks(_ input: Data, key: SymmetricKey, binding: Data) throws -> Data {
 }
 
 // Model the application bytes inside MLS. These fixtures do not encode MLS frames.
-let founders = [alice, bob].sorted { $0.lexicographicallyPrecedes($1) }
+let founders = [aliceRoot, bobRoot].sorted { $0.lexicographicallyPrecedes($1) }
 let policy = Data([1, 0]) + seed(22) + Data([2]) + founders[0] + founders[1]
 let group = hash(domain("mls-group") + policy)
 func attachment(_ data: Data, id: UInt8) throws -> (Data, Data) {
     let prefix = Data([1, 4]) + seed(id) + number(data.count) + number(1_800_000_000)
-    let binding = hash(domain("attachment") + group + number(7) + alice + prefix)
+    let binding = hash(domain("attachment") + group + number(7) + aliceRoot + prefix)
     let key = SymmetricKey(size: .bits256)
     let blob = try chunks(data, key: key, binding: binding)
     let descriptor = prefix + key.withUnsafeBytes { Data($0) } + hash(blob)
@@ -171,6 +173,7 @@ func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
     return try header + chunks(plaintext, key: key, binding: binding)
 }
 let examples: [String:Any] = try [
+    "rootHash": aliceRoot.base64EncodedString(), "signerID": keyID(TestSigner(4)).base64EncodedString(),
     "identity": alice.base64EncodedString(), "history": chain.map { $0.base64EncodedString() },
     "heads": chain.map { head($0).base64EncodedString() }, "bobCreate": bobCreate.base64EncodedString(),
     "witness": receipt.base64EncodedString(), "credential": credential.base64EncodedString(),

@@ -20,11 +20,11 @@ swift fixtures.swift > "$tmp/vectors.json" &&
   cargo test --locked --manifest-path "$tmp/Cargo.toml"
 ```
 
-Signatures, encapsulations, file keys, descriptors and ciphertexts vary. The identity and all seven history heads must stay the same. The JSON container uses standard padded Base64 for binary values. The sole text field, `message`, encodes `Hello, Keys!` followed by one LF, 13 UTF-8 bytes. The JSON is test data only.
+Signatures, encapsulations, file keys, descriptors and ciphertexts vary. The identity ID, signer ID, root hash and all seven history heads must stay the same. The JSON container uses standard padded Base64 for binary values. The sole text field, `message`, encodes `Hello, Keys!` followed by one LF, 13 UTF-8 bytes. The JSON is test data only.
 
 ## Inputs and expected results
 
-Each decimal value n below means 32 repetitions of byte n, except that simulated identity 34 fills 48 bytes. Use the raw seed for the indicated algorithm. Sort each administrator set by encoded public key before selecting slots. Every Keys hash is the full 48-byte SHA-384 digest.
+Each decimal value n below means 32 repetitions of byte n, except that simulated root hash 34 fills 48 bytes. Use the raw seed for the indicated algorithm. Sort each administrator set by encoded public key before selecting slots. Only I and K take the first 32 bytes of a SHA-384 digest. Keep all 48 bytes elsewhere.
 
 | Values | Role |
 | --- | --- |
@@ -35,20 +35,30 @@ Each decimal value n below means 32 repetitions of byte n, except that simulated
 | 19, 20 | Alice’s working keys after ordinary rotation |
 | 21, 22, 23 | Witness challenge, direct group policy randomness and attachment message ID |
 | 24–27 | Boundary example message IDs in order of increasing file size |
-| 33, 34, 35, 40–46 | ML-DSA-44 leaf seed, simulated third ID, batch challenge and seven witness test signer seeds |
+| 33, 34, 35, 40–46 | ML-DSA-44 leaf seed, simulated third root hash, batch challenge and seven witness test signer seeds |
 
-Alice’s permanent ID is `keys1gwduqw29hkax29c5ngs9krtlstdmg99mxp5f6epmknvt88s37cfyqd3jjs0q8tzhd9g77h4966g5k4yh3xw`. The delivery and witness examples use the state immediately after creation. Bob’s creation is `bobCreate`. The rest of Alice’s history illustrates subsequent changes.
+The two 63-character IDs have different roles. The full fingerprint uses unpadded Base64url in the app.
+
+| Example | Bytes | Expected text |
+| --- | ---: | --- |
+| `identity` | 32 | `keys1gwduqw29hkax29c5ngs9krtlstdmg99mxp5f6epmknvt88s37cfqzklf6j` |
+| `signerID` | 32 | `ksig15uvdufafyze4s6yd8exawks75e48atkhtep65xh7g9262yrzdf4qk03lwr` |
+| `rootHash` | 48 | `Q5vAOUW9umUXFJogWw1_gtu0FLswaJ1kO7TYs54R9hJANjKUHgOsV2lR716l1pFL` |
+
+The delivery and witness examples use the state immediately after creation. Bob’s creation is `bobCreate`. The rest of Alice’s history illustrates subsequent changes.
 
 | Example | Bytes | Expected result |
 | --- | --- | --- |
-| `history`, `heads` | Frames of 7,475 / 4,958 / 4,955 / 4,968 / 11,411 / 7,475 / 4,947 bytes. Heads of 48 bytes. | Create, claim `example.org`, revoke 2, claim `alice` on GitHub, replace all keys and clear the claim, rotate working keys, retire. Every frame uses mask `03`. |
-| `witness` | 2,575 | One signed response to an 83-byte request for Alice’s first head with challenge byte 21 repeated 32 times and count 1. Five distinct matching votes are required. |
-| `credential` | 2,613 | Alice's content key authorizes a separate ML-DSA-44 leaf signing key. This is the opaque identity inside an MLS BasicCredential. |
-| `detached` | 3,982 | Alice signs the exact text in standalone mode. |
+| `history`, `heads` | Frames of 7,459 / 4,942 / 4,939 / 4,952 / 11,395 / 7,459 / 4,931 bytes. Heads of 48 bytes. | Create, claim `example.org`, revoke 2, claim `alice` on GitHub, replace all keys and clear the claim, rotate working keys, retire. Every frame uses mask `03`. |
+| `witness` | 2,559 | One signed response to a 67-byte request for Alice’s first head with challenge byte 21 repeated 32 times and count 1. Five distinct matching votes are required. |
+| `credential` | 2,581 | Alice's content key authorizes a separate ML-DSA-44 leaf signing key. This is the opaque identity inside an MLS BasicCredential. |
+| `detached` | 3,950 | Alice signs the exact text in standalone mode. |
 | `attachment`, `blob` | 130 and 29 | MLS application payload and encrypted file for Alice’s 13-byte message in a two-person conversation with Bob, MLS epoch 7 |
 | `boundaries` | Four 130-byte descriptors | Each covers a file filled with `0xA5` of length 0, 1,048,575, 1,048,576 or 1,048,577 bytes respectively. Rust regenerates each ciphertext and compares its digest with CryptoKit's. |
-| `archive` | 6,362 | Bob and Alice can each open a signed, two-recipient archive. Alice can reopen it with her restored original key without MLS state. Neither replacement key works. |
+| `archive` | 6,330 | Bob and Alice can each open a signed, two-recipient archive. Alice can reopen it with her restored original key without MLS state. Neither replacement key works. |
 | `emptyArchive` | 1,199 | Bob opens an unsigned, empty archive with one authenticated empty chunk. |
+
+Rust checks both ID encodings and the 139-byte account proof. It rejects incorrect roles, noncanonical encodings and a saved fingerprint that differs only beyond byte 32. It also rejects correctly signed creation frames containing a zero or mismatched first predecessor. The roster checks reject conflicting full roots with the same ID, both for administrator authorization and admission. The fixtures simulate conflicting inputs without requiring a real hash collision.
 
 The Rust suite constructs each possible pair of recovery approvals, checks that duplicate or superseded approvals fail, and uses a callback that panics if a damaged frame reaches the decoder. One [receipt verifier](../witnesses.md#one-request-for-one-or-more-identities) covers 1, 2 and 256 IDs. Tests check challenge, order, count, position, head, abstention encoding and signature domain. They enumerate all subsets of seven witnesses.
 
@@ -58,7 +68,7 @@ CryptoKit selects all three [HPKE components](../messages.md#suite) explicitly. 
 
 The raw X-Wing test seeds above represent serialized private keys. A separate test exercises HPKE `DeriveKeyPair` with the published `ikmR` and `skRm` from [HPKE PQ draft 05, Appendix A.5.1](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html#appendix-A.5.1). Only that KEM derivation is used. The example's outer KDF differs from the Keys profile. Do not infer MLS interoperability or complete provider input validation from these tests.
 
-[Attachment examples](../messages.md#descriptor-and-object) use the direct group policy with both administrators sorted by raw ID. The timestamp is 1,800,000,000 Unix seconds. Keys and digests are embedded in the test descriptors, which are **plaintext application inputs** to MLS. In production only an authenticated MLS PrivateMessage carries these bytes. The tests reject changed group, sender, epoch, length, ID, key, ciphertext, digest, reordering, truncation and expired downloads. Archive and attachment fixtures share a chunk decoder.
+[Attachment examples](../messages.md#descriptor-and-object) use the direct group policy with both administrators sorted by full root hash. The timestamp is 1,800,000,000 Unix seconds. Keys and digests are embedded in the test descriptors, which are **plaintext application inputs** to MLS. In production only an authenticated MLS PrivateMessage carries these bytes. The tests reject changed group, sender, epoch, length, ID, key, ciphertext, digest, reordering, truncation and expired downloads. Archive and attachment fixtures share a chunk decoder.
 
 ## Conversations
 

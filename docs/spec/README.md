@@ -6,7 +6,8 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [ML-DSA-44 and SHA-384](history.md) | One signature parameter set and one full digest width for Keys and the selected MLS suite. | NIST signature category 2. Each public key is 1,312 bytes, each signature 2,420 bytes and each hash 48 bytes. |
+| [ML-DSA-44 and SHA-384](history.md) | Keys and the selected MLS suite share a signature scheme and hash function. | NIST signature category 2. A public key takes 1,312 bytes and a signature takes 2,420 bytes. |
+| [63-character IDs](#compact-ids-and-full-fingerprints) | Use the first 32 bytes of SHA-384 for identity and signing key lookups. | Comparing the ID alone gives less assurance than comparing the full fingerprint. Save the complete 48-byte root hash. |
 | [One HPKE suite for MLS and Archive](messages.md#suite) | X-Wing, HKDF-SHA384 and ChaCha20-Poly1305. The same AEAD also encrypts file chunks. | Keep archive keys separate from MLS. Each archive recipient adds 1,168 bytes. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
@@ -30,26 +31,41 @@ See the [native macOS requirements](macos.md) and [executable cross-language exa
 
 ## Basis for the defaults
 
-Use the signature and hash choices from [MLS suite `0x0020`](groups.md#cryptographic-profile) across the Keys protocol. This leaves one signature parameter set and one digest width to implement, test and review in the application. Generate independent keys for each role. The hybrid KEM still combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519.
+Use the signature and hash choices from [MLS suite `0x0020`](groups.md#cryptographic-profile) across the Keys protocol. This leaves one signature parameter set and one application hash algorithm to implement, test and review in the application. Generate independent keys for each role. The hybrid KEM still combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519.
 
 **Signature tradeoff.** Under [FIPS 204 §§3.6.1 and 4](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf), ML-DSA-44 provides category 2 and ML-DSA-65 provides category 3 when the key generator meets the specified randomness requirements. This design accepts the lower margin for long-lived administrative, content and witness signatures to reduce key and signature sizes. MLS already uses ML-DSA-44. Two independent approvals protect against loss or theft of one key. They do not increase the algorithm's category. A category 3 requirement for durable signatures would justify retaining a second parameter set.
 
-**Hash tradeoff.** Use full SHA-384 for Keys hashes, including IDs, history links, credentials, witness commitments, file digests and archive bindings. [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384 and 128 for SHA-256. A longer hash cannot compensate for a lower signature category. It adds 16 bytes per hash and can increase file hashing time. The 88-character identity fits the [90-character encoding limit](https://bips.dev/173/).
+**Hash tradeoff.** Use all 48 bytes of SHA-384 for history links, working epochs, witness commitments, MLS hashes, file digests and archive bindings. [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384 and 128 for SHA-256. A longer hash cannot compensate for a lower signature category. It adds 16 bytes per full digest and can increase file hashing time.
 
-| Encoded object | Earlier unpublished design | Protocol 1 |
+### Compact IDs and full fingerprints
+
+Use the first 32 bytes of the domain-separated SHA-384 digest for the [identity and signing key IDs](history.md#1-identity-and-authority). Each becomes 63 characters in Bech32m, down from 88. Compute the checksum after selecting the bytes. This saves space without adding a hash algorithm. Computing SHA-384 still costs the same.
+
+| What is compared | Full SHA-384 | 32-byte ID |
 | --- | ---: | ---: |
-| Signing public key | 1,952 B | 1,312 B |
-| Raw signature | 3,309 B | 2,420 B |
-| Identity in Bech32m | 63 characters | 88 characters |
-| Creation frame with two approvals | 9,861 B | 7,475 B |
-| Recovery frame with two approvals | 15,717 B | 11,411 B |
-| Standalone signature record | 5,431 B | 3,982 B |
-| Keys credential inside MLS | 3,438 B | 2,613 B |
-| Attachment descriptor | 114 B | 130 B |
-| One witness request and response, 1 ID | 3,483 B | 2,658 B |
-| One witness request and response, 256 IDs | 21,843 B | 29,178 B |
+| Collision resistance for any pair of inputs | 192 bits | 128 bits |
+| Second-preimage resistance for a fixed input | 384 bits | 256 bits |
 
-The earlier design used ML-DSA-65 for native signatures and SHA-256 for Keys hashes. Protocol 1 has no compatibility reader. A [witness batch](witnesses.md#one-request-for-one-or-more-identities) has one signature but two hashes per additional identity, so total request and response bytes grow relative to the earlier design at 27 identities. The figures exclude HTTP and history downloads. The file key, HPKE recipient slots and file chunk tags keep their existing sizes.
+These are [expected classical hash strengths](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-107r1.pdf#page=12). They do not describe post-quantum security or the strength of an entire identity. The short ID limits assurance at first contact if it is the only value checked. Saving a full pin protects subsequent use but cannot strengthen that initial comparison retroactively. For higher assurance compare the full fingerprint independently. It fits in 64 case-sensitive Base64url characters. Bech32m checks for transcription errors and provides no authentication.
+
+**What stays pinned.** The signed creation frame uses the full hash of the initial administrator descriptor as its first predecessor. This fills an existing 48-byte field. All later heads and account proofs commit to that root. Keep the complete root and descriptor on file. Reject a different root under the same ID. Group permissions and invitation rosters use full root hashes. Signing key IDs only select candidates for verification with complete public keys.
+
+### Encoded sizes
+
+| Encoded object | ML-DSA-65 and SHA-256 | ML-DSA-44 and full SHA-384 IDs | Protocol 1 with compact IDs |
+| --- | ---: | ---: | ---: |
+| Signing public key | 1,952 B | 1,312 B | 1,312 B |
+| Raw signature | 3,309 B | 2,420 B | 2,420 B |
+| Identity in Bech32m | 63 characters | 88 characters | 63 characters |
+| Creation frame with two approvals | 9,861 B | 7,475 B | 7,459 B |
+| Recovery frame with two approvals | 15,717 B | 11,411 B | 11,395 B |
+| Standalone signature record | 5,431 B | 3,982 B | 3,950 B |
+| Keys credential inside MLS | 3,438 B | 2,613 B | 2,581 B |
+| Attachment descriptor | 114 B | 130 B | 130 B |
+| One witness request and response, 1 ID | 3,483 B | 2,658 B | 2,626 B |
+| One witness request and response, 256 IDs | 21,843 B | 29,178 B | 25,066 B |
+
+The first two designs are unpublished alternatives. Protocol 1 has no compatibility reader. Shorter IDs save 16 bytes per requested identity plus 16 bytes per signed [witness response](witnesses.md#one-request-for-one-or-more-identities) compared with full SHA-384 IDs. Each response keeps the full head per identity, so total request and response bytes exceed the SHA-256 design at 55 identities. Figures exclude HTTP and history downloads. File keys, HPKE recipient slots and file chunk tags keep their existing sizes.
 
 **Scope.** Preserve SHAKE inside ML-DSA, SHA-3 and SHAKE inside the hybrid KEM, and standard MLS processing. Random message IDs and file keys stay 32 bytes. The [MLS client](groups.md#cryptographic-profile) still has standards obligations outside the selected suite. The hybrid HPKE and MLS suites **remain drafts**. Review their [shared parameters](messages.md#suite) before release. The [Swift fixtures](conformance/README.md) use OpenSSL for ML-DSA-44 and CryptoKit for hashing and encryption. Production cryptography stays in Rust.
 
@@ -62,7 +78,7 @@ The earlier design used ML-DSA-65 for native signatures and SHA-256 for Keys has
 
 ## What the review changed
 
-**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every native Keys signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. The ID is a compact commitment, so a history reader also needs the initial public descriptor. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
+**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every native Keys signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. A history reader checks the initial public descriptor against the ID and the full root hash. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
 
 **History and public claims.** Enforce typed transitions, single active claim, explicit withdrawal and permanent retirement. Link the authenticated prefix, which stays stable across randomized signatures, and verify all approvals separately. Publish a short commitment to the exact claim at the account. This avoids posting thousands of bytes of signatures and repeating identity fields in a second signed format.
 

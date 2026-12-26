@@ -146,3 +146,11 @@ Monitor the latest ML-DSA-44 and SHA-384 commit on keys-pub/keys PR #176 on spec
 ## Delegated follow-up on signature key generation
 
 The PR now includes the FIPS 204 key generation requirement and a history head check. Monitor the new head of keys-pub/keys PR #176 through all checks, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes and monitor the resulting head again. Do not merge or change settings. Report the final SHA and results. This prompt is already logged.
+
+## Follow-up on compact identifiers
+
+Could we truncate SHA-384 to 256 bits for identifiers so we can keep the shorter key IDs? What would the security tradeoffs be?
+
+## Delegated compact ID verification
+
+Monitor the latest compact identity and signing key ID changes on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Verify the final head. Fix any failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge or change settings. Report the final SHA and check results. This prompt is already logged.

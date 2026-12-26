@@ -3,8 +3,8 @@ use super::*;
 
 fn signed(role: &str, seed: u8, body: &[u8]) -> Vec<u8> {
     let sk = SigningKey::<MlDsa44>::from_seed(&[seed; 32].into());
-    let id = hash(&input("signer", &sk.verifying_key().encode()));
-    let mut p = [id.as_slice(), &[VERSION], body].concat();
+    let id = signer_id(&sk.verifying_key());
+    let mut p = [id.0.as_slice(), &[VERSION], body].concat();
     let signature: Signature<MlDsa44> = sk.sign(&input(role, &p));
     p.extend_from_slice(&signature.encode());
     p
@@ -17,18 +17,19 @@ fn mls_leaf_authority_and_roster_policy() {
     let id = bytes(&v["identity"]);
     let epoch = bytes(&v["heads"][0]);
     let credential = bytes(&v["credential"]);
+    assert_eq!(credential.len(), 2581);
     let content = signing(4);
     let authorized = |record: &[u8], key: &[u8], era: &[u8]| {
         key.len() == PUBLIC_KEY
             && key != content.encode().as_slice()
-            && authenticated(record, 2613, "mls-leaf", &content)
+            && authenticated(record, CREDENTIAL, "mls-leaf", &content)
                 == Some([id.as_slice(), era, &hash(key)].concat().as_slice())
     };
     assert!(authorized(&credential, &leaf, &epoch));
     assert!(!authorized(&credential, &leaf, &bytes(&v["heads"][4])));
     assert!(!authorized(&credential, &[0; PUBLIC_KEY], &epoch));
-    assert!(authenticated(&credential, 2613, "content", &content).is_none());
-    assert!(authenticated(&credential, 2613, "mls-leaf", &signing(33)).is_none());
+    assert!(authenticated(&credential, CREDENTIAL, "content", &content).is_none());
+    assert!(authenticated(&credential, CREDENTIAL, "mls-leaf", &signing(33)).is_none());
 
     // This credential is correctly signed but reuses the authorizing key as the leaf.
     let reused = signed(
@@ -36,23 +37,31 @@ fn mls_leaf_authority_and_roster_policy() {
         4,
         &[id.as_slice(), &epoch, &hash(&content.encode())].concat(),
     );
-    assert!(authenticated(&reused, 2613, "mls-leaf", &content).is_some());
+    assert!(authenticated(&reused, CREDENTIAL, "mls-leaf", &content).is_some());
     assert!(!authorized(&reused, &content.encode(), &epoch));
-    let alice: HashBytes = id.try_into().unwrap();
+    let alice = root_hash(&roots(1));
+    assert_eq!(identity_id(&alice).0.as_slice(), id);
     let bob = bob_at_creation(&v).0;
     let carol = [34; HASH_LEN];
     let members = [alice, bob, carol];
-    let can_remove = |sender, remove: &[HashBytes]| {
+    let can_remove = |roster: &[HashBytes], sender, remove: &[HashBytes]| {
         let admins = [alice, bob];
-        members.contains(&sender)
+        roster.contains(&sender)
             && admins.contains(&sender)
-            && remove.iter().all(|i| members.contains(i))
+            && remove.iter().all(|i| roster.contains(i))
             && !remove.contains(&sender)
-            && admins.iter().any(|i| !remove.contains(i))
+            && admins
+                .iter()
+                .any(|i| roster.contains(i) && !remove.contains(i))
     };
-    assert!(can_remove(alice, &[bob][..]));
-    assert!(!can_remove(carol, &[bob][..]));
-    assert!(!can_remove(alice, &[alice, bob][..]));
+    assert!(can_remove(&members, alice, &[carol]));
+    assert!(!can_remove(&members, carol, &[bob]));
+    assert!(!can_remove(&members, alice, &[alice, bob]));
+    // A current member with the same compact ID cannot inherit Alice's authority.
+    let mut other = alice;
+    other[HASH_LEN - 1] ^= 1;
+    assert_eq!(identity_id(&other), identity_id(&alice));
+    assert!(!can_remove(&[other, bob, carol], other, &[carol]));
 }
 
 #[test]
@@ -61,7 +70,7 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
     let (bob, bob_head) = bob_at_creation(&v);
     let mut ordered = [
         (bytes(&v["identity"]), bytes(&v["heads"][0])),
-        (bob.to_vec(), bob_head.to_vec()),
+        (identity_id(&bob).0.to_vec(), bob_head.to_vec()),
     ];
     ordered.sort();
     let request = [
@@ -92,7 +101,7 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
         changed[1] ^= 1;
         assert!(witness_entries(&changed, &receipt, &key).is_none());
         let mut swapped = request.clone();
-        swapped[35..].rotate_left(HASH_LEN);
+        swapped[35..].rotate_left(ID_LEN);
         assert!(witness_entries(&swapped, &receipt, &key).is_none());
         for (j, entry) in entries.chunks_exact(ENTRY).enumerate() {
             if entry[..8] == 1u64.to_be_bytes() && entry[8..] == ordered[j].1 {
@@ -109,7 +118,7 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
     let request_for = |count: u16| {
         let mut r = [&[VERSION][..], &[35; 32], &count.to_be_bytes()].concat();
         for i in 0..count {
-            r.extend_from_slice(&[0; HASH_LEN - 2]);
+            r.extend_from_slice(&[0; ID_LEN - 2]);
             r.extend_from_slice(&i.to_be_bytes());
         }
         r
@@ -125,9 +134,9 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
     };
     let mut entries = vec![0; ENTRY * 256];
     let full = receipt(&request, 256, &entries);
-    assert_eq!(request.len(), 12_323);
-    assert_eq!(full.len(), 16_855);
-    assert_eq!(7 * full.len(), 117_985);
+    assert_eq!(request.len(), 8_227);
+    assert_eq!(full.len(), 16_839);
+    assert_eq!(7 * full.len(), 117_873);
     assert_eq!(
         witness_entries(&request, &full, &key),
         Some(entries.as_slice())
@@ -139,7 +148,7 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
     // to an abstention. A malformed last entry invalidates the entire receipt.
     assert!(witness_entries(&request, &receipt(&request, 255, &entries), &key).is_none());
     let mut duplicate = request.clone();
-    duplicate.copy_within(35..35 + HASH_LEN, 35 + HASH_LEN);
+    duplicate.copy_within(35..35 + ID_LEN, 35 + ID_LEN);
     assert!(witness_entries(&duplicate, &receipt(&duplicate, 256, &entries), &key).is_none());
     *entries.last_mut().unwrap() = 1;
     assert!(witness_entries(&request, &receipt(&request, 256, &entries), &key).is_none());
@@ -173,28 +182,29 @@ fn group_commit_conflict_requires_roster_reconfirmation() {
 // Application policy over MLS-provider-verified events, not an MLS wire decoder.
 // The proposal reference commits to the signed Add, including its exact KeyPackage.
 mod expansion {
-    use super::{HashBytes as Id, HASH_LEN};
+    use super::{identity_id, HashBytes, HASH_LEN};
+    type Root = HashBytes;
     type ProposalRef = [u8; 48]; // SHA-384 for the proposed suite
-    const ALICE: Id = [1; HASH_LEN];
-    const BOB: Id = [2; HASH_LEN];
-    const CAROL: Id = [3; HASH_LEN];
+    const ALICE: Root = [1; HASH_LEN];
+    const BOB: Root = [2; HASH_LEN];
+    const CAROL: Root = [3; HASH_LEN];
     const DIRECT: [u8; 2] = [1, 0];
     const GROUP: [u8; 2] = [1, 1];
 
     #[derive(Clone, Debug, PartialEq)]
     struct Audience {
-        id: Id,
+        id: HashBytes,
         epoch: u64,
         kind: [u8; 2],
-        members: Vec<Id>,
+        members: Vec<Root>,
     }
 
     #[derive(Clone, Copy)]
     struct PendingAdd {
-        id: Id,
+        id: HashBytes,
         epoch: u64,
-        proposer: Id,
-        entrant: Id,
+        proposer: Root,
+        entrant: Root,
         reference: ProposalRef,
     }
 
@@ -202,7 +212,7 @@ mod expansion {
     // with an UpdatePath. No other changes are allowed in this transition.
     #[derive(Clone, Copy)]
     struct Commit {
-        author: Id,
+        author: Root,
         reference: Option<ProposalRef>,
         next_kind: [u8; 2],
     }
@@ -215,7 +225,10 @@ mod expansion {
             || !parent.members.contains(&add.proposer)
             || !parent.members.contains(&commit.author)
             || add.proposer == commit.author
-            || parent.members.contains(&add.entrant)
+            || parent
+                .members
+                .iter()
+                .any(|m| identity_id(m) == identity_id(&add.entrant))
             || commit.reference != Some(add.reference)
             || commit.next_kind != GROUP
         {
@@ -311,6 +324,24 @@ mod expansion {
         );
         assert_eq!(reversed, expand(&direct, add, commit));
         assert!(reversed.is_some());
+    }
+
+    #[test]
+    fn expansion_checks_full_permissions_and_unique_ids() {
+        let (direct, add, commit) = example();
+        let mut other = BOB;
+        other[HASH_LEN - 1] ^= 1;
+        assert_eq!(identity_id(&other), identity_id(&BOB));
+        let unrecognized = Commit {
+            author: other,
+            ..commit
+        };
+        assert!(expand(&direct, add, unrecognized).is_none());
+        let duplicate = PendingAdd {
+            entrant: other,
+            ..add
+        };
+        assert!(expand(&direct, duplicate, commit).is_none());
     }
 
     #[test]
