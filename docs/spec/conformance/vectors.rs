@@ -6,8 +6,10 @@ use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit,
 };
 use hpke::{
-    aead::AesGcm256, kdf::HkdfSha256, kem::XWingRejectNonContrib as Wing, Deserializable, Kem,
-    OpModeR, Serializable,
+    aead::{Aead as _, ChaCha20Poly1305 as HpkeAead},
+    kdf::{HkdfSha384, Kdf},
+    kem::XWingRejectNonContrib as Wing,
+    Deserializable, Kem, OpModeR, Serializable,
 };
 use ml_dsa::{Keypair, MlDsa65, Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::Value;
@@ -19,6 +21,7 @@ type Public = VerifyingKey<MlDsa65>;
 type Roots = [Public; 3];
 const SIG: usize = 3309;
 const SLOT: usize = 1168;
+const TRAILER: usize = 5431;
 const VERSION: u8 = 1;
 
 fn fixtures() -> Value {
@@ -203,21 +206,45 @@ fn authenticated<'a>(f: &'a [u8], size: usize, role: &str, key: &Public) -> Opti
     verify(key, role, p, sig).then_some(&p[33..])
 }
 
+// Compute the expected response length from the local request, never the receipt.
+fn witness_entries<'a>(request: &[u8], receipt: &'a [u8], key: &Public) -> Option<&'a [u8]> {
+    let count = u16::from_be_bytes(request.get(33..35)?.try_into().ok()?) as usize;
+    if request[0] != VERSION
+        || !(1..=256).contains(&count)
+        || request.len() != 35 + count * 32
+        || !request[35..].chunks_exact(32).is_sorted_by(|a, b| a < b)
+    {
+        return None;
+    }
+    let body = authenticated(receipt, 3376 + 40 * count, "witness-batch", key)?;
+    if body[..32] != hash(&input("batch-request", request)) || body[32..34] != request[33..35] {
+        return None;
+    }
+    let entries = &body[34..];
+    entries
+        .chunks_exact(40)
+        .all(|e| e[..8] != [0; 8] || e[8..] == [0; 32])
+        .then_some(entries)
+}
+
 #[test]
 fn witness_challenge_and_threshold() {
     let v = fixtures();
     let receipt = bytes(&v["witness"]);
     let key = signing(11);
-    assert!(authenticated(&receipt, 3446, "content", &key).is_none());
+    assert_eq!(receipt.len(), 3416);
+    assert!(authenticated(&receipt, 3416, "content", &key).is_none());
     let votes_for = |challenge: [u8; 32], seq: u64, head: &[u8]| {
-        let expected = [
-            bytes(&v["identity"]).as_slice(),
+        let request = [
+            &[VERSION][..],
             &challenge,
-            &seq.to_be_bytes(),
-            head,
+            &1u16.to_be_bytes(),
+            &bytes(&v["identity"]),
         ]
         .concat();
-        authenticated(&receipt, 3446, "witness", &key) == Some(expected.as_slice())
+        assert_eq!(request.len(), 67);
+        let expected = [seq.to_be_bytes().as_slice(), head].concat();
+        witness_entries(&request, &receipt, &key) == Some(expected.as_slice())
     };
     let head = bytes(&v["heads"][0]);
     assert!(votes_for([21; 32], 1, &head));
@@ -236,12 +263,11 @@ fn witness_challenge_and_threshold() {
     }
 }
 
-fn valid_signature(v: &Value, signed: &[u8], mode: u8, binding: [u8; 32]) -> bool {
+fn valid_signature(v: &Value, text: &[u8], signed: &[u8], mode: u8, binding: [u8; 32]) -> bool {
     let key = signing(4);
-    let Some(body) = authenticated(signed, 5431, "content", &key) else {
+    let Some(body) = authenticated(signed, TRAILER, "content", &key) else {
         return false;
     };
-    let text = v["message"].as_str().unwrap().as_bytes();
     body == [
         key.encode().as_slice(),
         &bytes(&v["identity"]),
@@ -257,7 +283,10 @@ fn valid_signature(v: &Value, signed: &[u8], mode: u8, binding: [u8; 32]) -> boo
 #[test]
 fn detached_signature() {
     let v = fixtures();
-    assert!(valid_signature(&v, &bytes(&v["detached"]), 0, [0; 32]));
+    let message = v["message"].as_str().unwrap().as_bytes();
+    let signature = bytes(&v["detached"]);
+    assert!(valid_signature(&v, message, &signature, 0, [0; 32]));
+    assert!(!valid_signature(&v, b"other", &signature, 0, [0; 32]));
 }
 
 fn bob_at_creation(v: &Value) -> ([u8; 32], [u8; 32]) {
@@ -288,10 +317,14 @@ fn chunk_context(binding: &[u8; 32], i: usize, last: bool) -> ([u8; 12], Vec<u8>
     (nonce, aad)
 }
 
+fn encrypted_length(n: usize) -> Option<usize> {
+    n.checked_add(n.div_ceil(CHUNK).max(1).checked_mul(16)?)
+}
+
 // The same chunk decoder serves both objects. These examples fit in memory.
 fn unseal(blob: &[u8], key: &[u8], binding: &[u8; 32], n: usize) -> Option<Vec<u8>> {
     let count = n.div_ceil(CHUNK).max(1);
-    if blob.len() != n.checked_add(count.checked_mul(16)?)? {
+    if blob.len() != encrypted_length(n)? {
         return None;
     }
     let cipher = ChaCha20Poly1305::new_from_slice(key).ok()?;
@@ -313,22 +346,89 @@ fn unseal(blob: &[u8], key: &[u8], binding: &[u8; 32], n: usize) -> Option<Vec<u
     Some(plain)
 }
 
+#[test]
+fn hpke_matches_mls_suite_0020() {
+    // draft-ietf-mls-pq-ciphersuites-09, Table 2. The MLS code is separate.
+    assert_eq!(
+        (Wing::KEM_ID, HkdfSha384::KDF_ID, HpkeAead::AEAD_ID),
+        (0x647a, 0x0002, 0x0003)
+    );
+    assert_eq!(<Wing as Kem>::PublicKey::size(), 1216);
+    assert_eq!(<Wing as Kem>::EncappedKey::size(), 1120);
+    assert_eq!(SLOT, <Wing as Kem>::EncappedKey::size() + 32 + 16);
+}
+
+#[test]
+fn hpke_hybrid_key_derivation() {
+    // draft-ietf-hpke-pq-05 Appendix A.5.1, ikmR and skRm, encoded as Base64.
+    // Only the KEM derivation is shared with that example. Its outer KDF differs.
+    let ikm = STANDARD
+        .decode("yFddE33quZrJj7CHMEjIPDofR+9bQJ9gnAymUvWMg+A=")
+        .unwrap();
+    let (sk, _) = Wing::derive_keypair(&ikm);
+    assert_eq!(
+        STANDARD.encode(sk.to_bytes()),
+        "tr+gKZuVXoUiTfLkaPKe6rN3/zuW1EYrOUR6ItMrkb4="
+    );
+}
+
 fn unwrap_slot(
     a: &[u8],
     slot: &[u8],
     index: u8,
     recipient: &<Wing as Kem>::PrivateKey,
 ) -> Option<Vec<u8>> {
-    let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[..1120]).ok()?;
-    hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
+    let (enc, ct) = slot.split_at_checked(1120)?;
+    let enc = <Wing as Kem>::EncappedKey::from_bytes(enc).ok()?;
+    hpke::single_shot_open::<HpkeAead, HkdfSha384, Wing>(
         &OpModeR::Base,
         recipient,
         &enc,
         &input("wrap", &[a, &[index]].concat()),
-        &slot[1120..],
+        ct,
         a,
     )
     .ok()
+}
+
+// Test-only reader for the Swift examples. Verify the embedded signature against
+// Alice's pinned fixture identity. Reopening needs no chat state or saved slot index.
+fn open_archive(
+    v: &Value,
+    object: &[u8],
+    recipient: &<Wing as Kem>::PrivateKey,
+) -> Option<Vec<u8>> {
+    let a = object.get(..15)?;
+    let (flags, count) = (a[5], usize::from(a[6]));
+    let len = u64::from_be_bytes(a[7..].try_into().ok()?);
+    if &a[..4] != b"KEYS"
+        || a[4] != VERSION
+        || flags > 1
+        || !(1..=32).contains(&count)
+        || len > 1 << 36
+    {
+        return None;
+    }
+    let len = usize::try_from(len).ok()?;
+    let n = len.checked_add(usize::from(flags) * TRAILER)?;
+    let (header, blob) = object.split_at_checked(15 + count * SLOT)?;
+    if blob.len() != encrypted_length(n)? {
+        return None;
+    }
+    let keys: Vec<_> = header[15..]
+        .chunks_exact(SLOT)
+        .enumerate()
+        .filter_map(|(i, slot)| unwrap_slot(a, slot, i as u8, recipient))
+        .collect();
+    let [key] = keys.as_slice() else { return None };
+    let binding = hash(header);
+    let mut plain = unseal(blob, key, &binding, n)?;
+    let (original, trailer) = plain.split_at(len);
+    if flags == 1 && !valid_signature(v, original, trailer, 1, binding) {
+        return None;
+    }
+    plain.truncate(len);
+    Some(plain)
 }
 
 #[test]
@@ -336,70 +436,74 @@ fn archive_reopens_with_original_key_after_rotation() {
     let v = fixtures();
     let object = bytes(&v["archive"]);
     let text = v["message"].as_str().unwrap().as_bytes();
-    // Each call starts with just the signed fixture and one private key.
-    // No saved file key, slot number or chat state crosses calls.
-    let open = |recipient: &<Wing as Kem>::PrivateKey| {
-        let (header, blob) = object.split_at(15 + usize::from(object[6]) * SLOT);
-        let (a, slots) = header.split_at(15);
-        let mut matches = slots
-            .chunks_exact(SLOT)
-            .enumerate()
-            .filter_map(|(i, slot)| unwrap_slot(a, slot, i as u8, recipient));
-        let key = matches.next()?;
-        assert!(matches.next().is_none());
-        let binding = hash(header);
-        let plain = unseal(blob, &key, &binding, text.len() + 5431)?;
-        let (original, trailer) = plain.split_at(text.len());
-        assert!(valid_signature(&v, trailer, 1, binding));
-        Some(original.to_vec())
-    };
     let saved = wing(5).to_bytes();
-    assert_eq!(open(&wing(5)).as_deref(), Some(text));
-    assert!(open(&wing(10)).is_none()); // Alice's recovery key pair
-    assert!(open(&wing(20)).is_none()); // subsequent rotation
+    assert_eq!(open_archive(&v, &object, &wing(5)).as_deref(), Some(text));
+    assert!(open_archive(&v, &object, &wing(10)).is_none());
+    assert!(open_archive(&v, &object, &wing(20)).is_none());
     let restored = <Wing as Kem>::PrivateKey::from_bytes(&saved).unwrap();
-    assert_eq!(open(&restored).as_deref(), Some(text));
+    assert_eq!(open_archive(&v, &object, &restored).as_deref(), Some(text));
 }
 
 #[test]
 fn archive_export() {
     let v = fixtures();
     let message = v["message"].as_str().unwrap().as_bytes();
-    assert_eq!(Wing::KEM_ID, 0x647a);
     for (name, flags, seeds, text) in [
         ("archive", 1, &[18u8, 5][..], message),
         ("emptyArchive", 0, &[18u8][..], &[][..]),
     ] {
         let object = bytes(&v[name]);
-        let (header, blob) = object.split_at(15 + seeds.len() * SLOT);
-        let (a, slots) = header.split_at(15);
-        assert_eq!(
-            a,
-            [
-                b"KEYS".as_slice(),
-                &[VERSION, flags, seeds.len() as u8],
-                &(text.len() as u64).to_be_bytes()
-            ]
-            .concat()
-        );
-        let binding = hash(header);
-        for (i, slot) in slots.chunks_exact(SLOT).enumerate() {
-            let recipient = wing(seeds[i]);
+        assert_eq!(object[5..7], [flags, seeds.len() as u8]);
+        let (a, rest) = object.split_at(15);
+        for (i, seed) in seeds.iter().enumerate() {
+            let slot = &rest[i * SLOT..(i + 1) * SLOT];
+            let recipient = wing(*seed);
+            assert!(unwrap_slot(a, slot, i as u8, &recipient).is_some());
             assert!(unwrap_slot(a, slot, 1 - i as u8, &recipient).is_none());
             assert!(unwrap_slot(a, slot, i as u8, &wing(10)).is_none());
-            let key = unwrap_slot(a, slot, i as u8, &recipient).unwrap();
-            let n = text.len() + if flags == 1 { 5431 } else { 0 };
-            assert!(unseal(&blob[..blob.len() - 1], &key, &binding, n).is_none());
-            let plain = unseal(blob, &key, &binding, n).unwrap();
-            let (original, trailer) = plain.split_at(text.len());
-            assert_eq!(original, text);
-            if flags == 1 {
-                assert!(valid_signature(&v, trailer, 1, binding));
-            } else {
-                assert!(trailer.is_empty());
-            }
+            assert_eq!(open_archive(&v, &object, &recipient).as_deref(), Some(text));
+            assert!(open_archive(&v, &object[..object.len() - 1], &recipient).is_none());
         }
     }
+}
+
+#[test]
+fn archive_authenticates_header_slots_and_payload() {
+    let v = fixtures();
+    let object = bytes(&v["archive"]);
+    let recipients = [wing(18), wing(5)];
+    let reject = |f: &[u8]| {
+        for key in &recipients {
+            assert!(open_archive(&v, f, key).is_none());
+        }
+    };
+    for size in [0, 14, 15, 15 + SLOT, object.len() - 1] {
+        reject(&object[..size]);
+    }
+    for (i, byte) in [(0, 0), (4, 2), (5, 2), (6, 0), (6, 33), (7, 255)] {
+        let mut bad = object.clone();
+        bad[i] = byte;
+        reject(&bad);
+    }
+    // A change to either slot must also invalidate the other recipient's copy.
+    for i in [
+        15,
+        15 + 1120,
+        15 + SLOT,
+        15 + 2 * SLOT - 1,
+        15 + 2 * SLOT,
+        object.len() - 1,
+    ] {
+        let mut bad = object.clone();
+        bad[i] ^= 1;
+        reject(&bad);
+    }
+    let mut swapped = object.clone();
+    swapped[15..15 + 2 * SLOT].rotate_left(SLOT);
+    reject(&swapped);
+    let mut trailing = object;
+    trailing.push(0);
+    reject(&trailing);
 }
 
 // Only call after MLS authentication. The application gets the group, epoch and

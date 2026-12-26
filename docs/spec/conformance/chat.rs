@@ -66,7 +66,7 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
     .concat();
     let commitment = hash(&input("batch-request", &request));
     let mut seen = [0u8; 2];
-    // Five votes for the first ID and four for the second, including two abstentions.
+    // Five votes for the first ID and four for the second. Repeating operator 2 adds none.
     for i in [0u8, 1, 2, 3, 4, 5, 6, 2] {
         let mut body = [commitment.as_slice(), &2u16.to_be_bytes()].concat();
         for (j, (_, head)) in ordered.iter().enumerate() {
@@ -78,24 +78,67 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
             }
         }
         let receipt = signed("witness-batch", 40 + i, &body);
-        let b = authenticated(&receipt, 3376 + 40 * 2, "witness-batch", &signing(40 + i)).unwrap();
-        let matches =
-            |r: &[u8]| b[..32] == hash(&input("batch-request", r)) && b[32..34] == r[33..35];
-        assert!(matches(&request));
+        let key = signing(40 + i);
+        let entries = witness_entries(&request, &receipt, &key).unwrap();
         let mut changed = request.clone();
         changed[1] ^= 1;
-        assert!(!matches(&changed));
+        assert!(witness_entries(&changed, &receipt, &key).is_none());
         let mut swapped = request.clone();
         swapped[35..].rotate_left(32);
-        assert!(!matches(&swapped));
-        for (j, entry) in b[34..].chunks_exact(40).enumerate() {
+        assert!(witness_entries(&swapped, &receipt, &key).is_none());
+        for (j, entry) in entries.chunks_exact(40).enumerate() {
             if entry[..8] == 1u64.to_be_bytes() && entry[8..] == ordered[j].1 {
                 seen[j] |= 1 << i;
             }
         }
     }
     assert_eq!(seen.map(u8::count_ones), [5, 4]);
-    assert_eq!(7 * (3376 + 40 * 256), 95_312);
+}
+
+#[test]
+fn witness_receipts_require_exact_request_and_valid_entries() {
+    let key = signing(40);
+    let request_for = |count: u16| {
+        let mut r = [&[VERSION][..], &[35; 32], &count.to_be_bytes()].concat();
+        for i in 0..count {
+            r.extend_from_slice(&[0; 30]);
+            r.extend_from_slice(&i.to_be_bytes());
+        }
+        r
+    };
+    let request = request_for(256);
+    let receipt = |r: &[u8], count: u16, entries: &[u8]| {
+        let commitment = hash(&input("batch-request", r));
+        signed(
+            "witness-batch",
+            40,
+            &[commitment.as_slice(), &count.to_be_bytes(), entries].concat(),
+        )
+    };
+    let mut entries = vec![0; 40 * 256];
+    let full = receipt(&request, 256, &entries);
+    assert_eq!(request.len(), 8227);
+    assert_eq!(7 * full.len(), 95_312);
+    assert_eq!(
+        witness_entries(&request, &full, &key),
+        Some(entries.as_slice())
+    );
+    for cut in [0, 35, full.len() - 1] {
+        assert!(witness_entries(&request, &full[..cut], &key).is_none());
+    }
+    // Even a correctly signed receipt cannot change the count or attach a head
+    // to an abstention. A malformed last entry invalidates the entire receipt.
+    assert!(witness_entries(&request, &receipt(&request, 255, &entries), &key).is_none());
+    let mut duplicate = request.clone();
+    duplicate.copy_within(35..67, 67);
+    assert!(witness_entries(&duplicate, &receipt(&duplicate, 256, &entries), &key).is_none());
+    *entries.last_mut().unwrap() = 1;
+    assert!(witness_entries(&request, &receipt(&request, 256, &entries), &key).is_none());
+    for count in [0u16, 257] {
+        let invalid = request_for(count);
+        let signed = receipt(&invalid, count, &vec![0; 40 * usize::from(count)]);
+        assert!(witness_entries(&invalid, &signed, &key).is_none());
+    }
 }
 
 #[test]

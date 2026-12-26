@@ -124,3 +124,13 @@ Do we still need a separate protocol for Archive? Could we use MLS for that too 
 ## Delegated archive verification
 
 Monitor the latest archive portability commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on simplifying the protocol and sharing HPKE
+
+Review everything for simplifcation. Dont make mistakes.
+
+Could we use the same HPKE ciphersuite that MLS uses for Archive too to simplify the cryptographic primitives we need to support?
+
+## Delegated shared HPKE and simplification verification
+
+Monitor the latest shared HPKE and witness simplification commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

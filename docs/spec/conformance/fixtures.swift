@@ -59,7 +59,10 @@ for (i, event) in events.enumerated() {
 }
 let epoch = head(chain[0])
 let bobCreate = try history(bob, bobRoots, 1, seed(0), 5, working(17))
-let receipt = try record("witness", signing(11), alice + seed(21) + number(1) + epoch)
+let countOne = Data([0, 1])
+let request = Data([1]) + seed(21) + countOne + alice
+let requestHash = hash(domain("batch-request") + request)
+let receipt = try record("witness-batch", signing(11), requestHash + countOne + number(1) + epoch)
 let message = Data("Hello, Keys!\n".utf8)
 func signature(_ binding: Data?, _ mode: UInt8, over data: Data = message) throws -> Data {
     let sk = try signing(4)
@@ -100,14 +103,16 @@ let boundaries = try [0, chunkSize-1, chunkSize, chunkSize+1].enumerated().map {
     try attachment(Data(repeating: 0xA5, count: size), id: UInt8(24+i)).0.base64EncodedString()
 }
 
+// The HPKE parameters in draft-ietf-mls-pq-ciphersuites-09, Table 2, row 0x0020.
+let hpkeSuite = HPKE.Ciphersuite(kem: .XWingMLKEM768X25519, kdf: .HKDF_SHA384, aead: .chaChaPoly)
+
 func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
     let key = SymmetricKey(size: .bits256)
     let a = Data("KEYS".utf8) + Data([1, signed ? 1 : 0, UInt8(recipients.count)]) + number(data.count)
     var header = a
     for (i,n) in recipients.enumerated() {
         let info = domain("wrap") + a + Data([UInt8(i)])
-        var wrapper = try HPKE.Sender(recipientKey: recipient(n),
-            ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256, info: info)
+        var wrapper = try HPKE.Sender(recipientKey: recipient(n), ciphersuite: hpkeSuite, info: info)
         header += wrapper.encapsulatedKey
         header += try wrapper.seal(key.withUnsafeBytes { Data($0) }, authenticating: a)
     }

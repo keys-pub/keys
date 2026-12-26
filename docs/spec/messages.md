@@ -6,16 +6,19 @@
 
 ## Suite
 
-Use the [common encoding and signature rules](history.md#1-identity-and-authority) for hashes, domains, key IDs and versioning. Use maintained library implementations. No parameter negotiation, alternate encodings or classical retry.
+Keys Protocol 1 fixes **one HPKE suite** for [MLS](groups.md#cryptographic-profile) and Archive. Use the three HPKE columns of [MLS PQ draft 09, Table 2, row `0x0020`](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#table-2). The MLS code identifies a larger suite that also specifies its hash and signature scheme. Never serialize that code as an HPKE algorithm ID or add a suite selector to a file.
 
-| Purpose | Mandatory profile |
+| HPKE component | Identifier and algorithm |
 | --- | --- |
-| Standalone and archive signatures | Pure ML-DSA-65, empty context, 1,952-byte public key and 3,309-byte signature |
-| Archive recipient public keys | X-Wing, the hybrid of [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) and X25519. 1,216-byte public key and 1,120-byte encapsulation |
-| Archive key wrapping | [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180#section-6.1) with MLKEM768-X25519 `0x647a`, HKDF-SHA256 `0x0001`, AES-256-GCM `0x0002` |
-| File chunks | [RFC 8439 ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439#section-2.8), 32-byte key, 12-byte nonce, 16-byte tag |
+| KEM | `0x647a` MLKEM768-X25519 (X-Wing), 1,216-byte public key, 1,120-byte encapsulation |
+| KDF | `0x0002` HKDF-SHA384 |
+| AEAD | `0x0003` ChaCha20-Poly1305, 32-byte key, 12-byte nonce, 16-byte tag |
 
-Pin the hybrid construction and encoding to [X-Wing draft 10](https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-10.html) and [HPKE PQ draft 05](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html). These are draft dependencies. Use the specified combiner, never concatenate independent shared secrets as a key. Require ML-KEM encapsulation key validation and strict X25519 public input checks (canonical 32-byte little-endian u below 2²⁵⁵−19, reject low-order inputs). Require rejection of all-zero X25519 agreements by the provider in both directions. Preserve ML-KEM implicit rejection. Treat failures uniformly. Verify these requirements separately from successful interoperability examples before choosing a production provider.
+Use [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180.html#section-6.1) with the hybrid mapping in [HPKE PQ draft 05 §4](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html#section-4) and [concrete hybrid KEMs draft 04 §4.2](https://www.ietf.org/archive/id/draft-irtf-cfrg-concrete-hybrid-kems-04.html#section-4.2). Use the provider's specified KEM derivation and combiner unchanged, including SHAKE256 and SHA3-256 internally. The HPKE KDF selection does not replace either. Use maintained providers. Reject unsupported versions or suites without negotiation, probing or retry.
+
+Share implementations only. MLS owns its init, leaf and tree keys, labels and contexts. Archive generates independent, durable recipient keys and uses only the [slot inputs below](#archive-envelope). Never reuse seeds, key pairs, encapsulation randomness or HPKE contexts across roles. Both file formats use [ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439.html#section-2.8) directly for chunks with independent file keys. Apply the [Keys hash and signature rules](history.md#2-verify-before-decoding) to standalone and archive signatures.
+
+Require ML-KEM encapsulation key validation and strict X25519 public input checks (canonical 32-byte little-endian u below 2²⁵⁵−19, reject low-order inputs). Require rejection of all-zero X25519 agreements by the provider in both directions. Preserve ML-KEM implicit rejection. Treat failures uniformly. Verify these Keys requirements separately from successful interoperability examples before choosing a production provider.
 
 ## Signed content
 
@@ -32,8 +35,8 @@ S is exactly **5,431 bytes**. Only the following contexts are valid.
 | Context | Object | Mode | Binding |
 | --- | --- | --- | --- |
 | Detached with separate original | `S` | `00` | 32 zero bytes |
-| Attached | `M || S` | `00` | 32 zero bytes |
-| Signed archive, inside encryption | `M || S` | `01` | `H(header)` |
+| Attached | `M` followed by `S` | `00` | 32 zero bytes |
+| Signed archive, inside encryption | `M` followed by `S` | `01` | `H(header)` |
 
 For an attached object, split off the final 5,431 bytes after bounding the stream. Check the fixed ID, version, public key and trailer. Recompute K and compare any expected signer. Verify the received prefix under the content domain **before** reading I, epoch, mode, binding, length or digest. Hashing opaque input while streaming is allowed. Require exact context, length and digest over the same immutable bytes. Release no content before all checks are complete.
 
@@ -80,7 +83,7 @@ MLS could deliver a key for long-term storage, but each recipient would have to 
 
 For Archive, use only the current authorized archive public key of each recipient. Warn that a later compromise of any surviving archive secret can expose recorded files. This follows from [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive mode never claims forward secrecy. Use signed archives by default within this mode. Require explicit confirmation to omit a sender signature.
 
-Resolve 1–32 unique recipient identities and distinct public keys. Randomly permute the list. Use a fresh random 32-byte content key C for every new object and an independent fresh HPKE encapsulation per slot. Flags are exactly `00` for unsigned Archive or `01` for signed Archive. Reject all others. L is the byte length of M alone.
+Resolve 1–32 unique recipient identities and distinct public keys. Randomly permute the list. Use a fresh random 32-byte content key C for every new object and a fresh single-shot [HPKE Base](#suite) operation per slot. Flags are exactly `00` for unsigned Archive or `01` for signed Archive. Reject all others. L is the byte length of M alone.
 
 ```
 A       = ASCII("KEYS") || 01 || flags || u8(count) || u64(L)
@@ -113,7 +116,7 @@ For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted paylo
 Opening is read-only and repeatable. After rotation, allow an explicitly retained historical archive private key for decryption only. The replacement key and identity recovery alone cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
 
 1. Inspect only fixed routing fields, bounded slots and ciphertext boundaries before authentication. Require exact magic, version, allowed flags, count and length bounds. Accept only `15 + 1168*count + n + 16*q` bytes. No trailing objects.
-2. Try at most the declared count with one selected private key and require exactly one success. Use the same HPKE inputs and require a 32-byte C. Never expose per-slot failures.
+2. Try every declared slot with one selected private key and require exactly one success. Use the fixed suite and `HPKE.OpenBase(enc, secret, info[i], A, ct)` with the received A and the slot's actual index. Require a 32-byte C. Never expose per-slot failures. HPKE Base alone gives no sender identity.
 3. Authenticate every chunk with the received header hash, index and final flag. Before releasing any content require the complete stream, all tags and the signature if required. Use protected temporary storage with an ephemeral staging key for large inputs. Abort and clean up on any failure. Treat errors uniformly to peers. Never display an unsigned object as sender-authenticated.
 4. Never parse embedded paths or render active content. Archive objects and standalone signatures are replayable data. Never use them as commands.
 
