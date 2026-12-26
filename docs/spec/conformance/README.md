@@ -15,7 +15,7 @@ Use a Swift toolchain with the macOS 26 SDK. Generate a second set in a temporar
 ```sh
 cd docs/spec/conformance
 tmp=$(mktemp -d)
-cp Cargo.toml Cargo.lock vectors.rs chat.rs spqr.json "$tmp/"
+cp Cargo.toml Cargo.lock vectors.rs chat.rs "$tmp/"
 swift fixtures.swift > "$tmp/vectors.json" &&
   cargo test --locked --manifest-path "$tmp/Cargo.toml"
 ```
@@ -36,8 +36,6 @@ Each decimal value n below means 32 repetitions of byte n unless a shorter field
 | 19, 20 | Alice’s working keys after ordinary rotation |
 | 21, 22, 23, 24 | Witness challenge, Bob’s and Alice’s live challenges, archive handle |
 | 25, 26 | Bob’s Queued X-Wing key and Alice’s allocation request ID |
-| 27, 28, 29 | Invitation seed Z, inviter X25519 scalar input and invitee X-Wing prekey |
-| 30, 31, 32 | SPQR test RNG seed, invitee X25519 scalar input and 12-byte acceptance nonce |
 | 33, 34, 35, 40–46 | ML-DSA-44 leaf seed, simulated third ID, batch challenge and seven witness test signer seeds |
 
 Alice’s permanent ID is `keys1qxwlfrrc77dxwv4jdmkyl7l2g52r3a8vcy7dhpu9plccsy0q4ljqlzrasn`. The delivery and witness examples use the state immediately after creation. Bob’s creation is `bobCreate`. The rest of Alice’s history illustrates subsequent changes.
@@ -64,37 +62,6 @@ The Rust suite also constructs each possible pair of recovery approvals, checks 
 
 These are application checks. No MLS implementation is linked. Verify proposal references, extension processing, Welcome and prior-epoch isolation with independent implementations before enabling chat.
 
-The [Triple Ratchet experiment](../sessions.md) retains its own fixtures for comparison. Rust verifies the separate `sessionPrekey` and 6,887-byte `invite`, rejects ordinary Queued interpretation and independently computes `sessionID` and `sessionRoots` from CryptoKit's example. It tests the encrypted acceptance with the [first SPQR message and key](spqr.json), including incorrect components, modified headers and duplicate delivery. Running these tests does not enable Triple Ratchet in the proposed app.
-
-### Optional SPQR cross-check
-
-The separate [reference probe](spqr-reference.rs) exchanges 128 SPQR messages using the public test roots with directions A, B, B, A repeated, and records the first three outputs. Each peer must obtain the same 32-byte message key on every turn. This checks Signal's SPQR component only. The default Rust tests read its output without importing Signal's code. Reproduce from the repository root with Git, Rust and `protoc` installed. Use an isolated temporary project and the [pinned upstream source](https://github.com/signalapp/SparsePostQuantumRatchet/tree/9b848ebbdc8d27571859806d2d55a56206d95dd3).
-
-```sh
-set -eu
-cd docs/spec/conformance
-tmp=$(mktemp -d)
-git clone --quiet --depth 1 --branch v1.7.1 https://github.com/signalapp/SparsePostQuantumRatchet.git "$tmp/spqr"
-test "$(git -C "$tmp/spqr" rev-parse HEAD)" = 9b848ebbdc8d27571859806d2d55a56206d95dd3
-mkdir -p "$tmp/probe/src"
-cp spqr-reference.rs "$tmp/probe/src/main.rs"
-cat > "$tmp/probe/Cargo.toml" <<'EOF'
-[package]
-name = "reference-check"
-version = "0.0.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-spqr = { path = "../spqr" }
-rand = "=0.9.5"
-base64 = "0.22"
-serde_json = "1"
-EOF
-cargo run --quiet --manifest-path "$tmp/probe/Cargo.toml" < vectors.json > "$tmp/result.json"
-cmp spqr.json "$tmp/result.json"
-```
-
 ## Additional release tests
 
 The fixtures cover selected bytes and quorum arithmetic. The following require a complete implementation and integration environment.
@@ -106,6 +73,5 @@ The fixtures cover selected bytes and quorum arithmetic. The following require a
 | [Queued delivery](../queued.md) | Race two allocators, two local openers and a refill. Crash before and after the durable consume marker. Test clock rollback, duplicate allocation to different senders, mode substitution, both parties rotating keys, offline expiry, quorum loss and attempted recovery from an old backup. Ensure no prekey resurrection or double release. |
 | [Live delivery](../messages.md#live-delivery) | Reject changed epochs, swapped handles, concurrent replay and an unsolicited offer. Cancel on restart, lock or timeout. Verify secret deletion and absence from backups. No Archive fallback. |
 | [Envelope](../messages.md#envelope) | Exercise unsigned empty input, 32 recipients and lengths one byte below, at and above 1 MiB including the signed trailer. Reject changed slots, reordered chunks, trailing data and missing final tags without releasing partial output. |
-| [Triple Ratchet comparison](../sessions.md) | Exercise crossed invitations, repeated acceptance, simultaneous sends, lost frames, conflicting sequence numbers, both ratchets advancing, clock rollback and a crash on each side of an outbox commit. |
 | [Direct and group MLS](../groups.md) | Run two interoperable providers for the pinned suite. Start with two, add a third by reference in the same commit as the kind change, and confirm the joiner cannot decrypt earlier messages. Test a lost proposal, simultaneous proposals, offline consent, a stale draft and a return to two members. Test joining, removal, competing commits, offline catch-up, forks, missing history, changing membership during composition and the proposed 256-member limit. |
 | [macOS](../macos.md) | Exercise a real two-device recovery, stale restore, key retention choices and a failed send during an outage. Verify what the user can see and recover after each failure. |

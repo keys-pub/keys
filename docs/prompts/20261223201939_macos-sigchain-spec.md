@@ -100,3 +100,11 @@ Could we use MLS for one-to-one conversations too? what if we want a 1-1 chat to
 ## Delegated verification of two-member MLS and expansion
 
 Monitor the latest two-member MLS and chat expansion commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on MLS as the only chat protocol
+
+Ok lets go fulling into MLS and remove the stuff we won't be using from the spec. Leave a short note on why we are not using triple ratchet etc.
+
+## Delegated MLS-only verification
+
+Monitor the latest MLS-only cleanup commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

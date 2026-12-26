@@ -1,6 +1,6 @@
 # MLS conversations for two or more people
 
-**Proposed chat default, experimental profile 01.** Give each conversation one [Messaging Layer Security (MLS) group](https://www.rfc-editor.org/rfc/rfc9420.html). One member sends one encrypted application message. The delivery service distributes identical bytes to the current roster. No sender needs an active pairwise session or a prekey per reader. The service still does work proportional to the number of recipients. Membership updates and new-member downloads are more expensive than ordinary messages.
+**Draft chat profile 01.** Every conversation uses one [Messaging Layer Security (MLS) group](https://www.rfc-editor.org/rfc/rfc9420.html). Each sender encrypts a message once. The delivery service distributes identical bytes to the current roster. The service still does work proportional to the number of recipients. Membership updates and new-member downloads are more expensive than ordinary messages.
 
 [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420.html#abstract) supports groups starting at two. Target **2–256 distinct public identities, one active device each**. A creator starts alone and invites the other participants before sending chat content. A direct chat is an MLS group with a stricter membership policy. The verified conversation kind controls permissions and display, even when the roster changes.
 
@@ -29,7 +29,7 @@ credential = P || ML-DSA-65.Sign(contentSecret, D("mls-leaf") || P)
 
 Obtain the candidate identity and authorized key independently from the selected contact or a bounded roster supplied for review. Check K, length, version and signature before reading the rest of P. Match I, epoch and the exact MLS-encoded leaf signing public key hash. Require the corresponding MLS signature checks too. No directory label, server account or possession of a Basic credential alone grants membership. Reject duplicate identities, duplicate leaf keys, expired packages, unsupported capabilities and any unexpected suite. Generate separate MLS signing, leaf encryption and init secrets. Never reuse Queued prekeys or application secrets.
 
-MLS framing and tree processing require a bounded protocol decoder. Use an established provider for all TreeKEM, transcript, proposal, path, signature, key schedule and confirmation checks. Isolate speculative decoding from committed state. Never interpret application bytes, act on proposed changes or display a sender until all relevant authentication and policy checks pass. MLS frames use MLS authentication. Never wrap them in the separate Triple Ratchet experiment's frame format.
+MLS framing and tree processing require a bounded protocol decoder. Use an established provider for all TreeKEM, transcript, proposal, path, signature, key schedule and confirmation checks. Isolate speculative decoding from committed state. Never interpret application bytes, act on proposed changes or display a sender until all relevant authentication and policy checks pass.
 
 ## Creation and permissions
 

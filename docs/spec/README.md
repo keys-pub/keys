@@ -6,13 +6,15 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, offers, witnesses, separate MLS credentials and experimental Triple Ratchet frames. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
-| [X-Wing for file and setup keys](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
+| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, offers, witness receipts and MLS credentials. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
+| [X-Wing for standalone transfers](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
 | [Queued by default for independent transfers](queued.md) | Prepublished one-time keys let Alice send to an offline recipient. Recorded transfers should stay confidential after all participants erase the relevant secrets. | Finite stock, delayed protection and a single receiving device. Live avoids storing private prekeys. Archive stays reopenable and lacks forward secrecy. |
 
 ## Conversations
+
+[Messaging Layer Security (MLS)](groups.md) is the only chat protocol. A direct chat starts as a two-member MLS group with stricter membership rules.
 
 | Use | Setup and steady state | Main tradeoff |
 | --- | --- | --- |
@@ -21,17 +23,15 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 | [Group chat](groups.md) | One MLS application ciphertext per message. Administrators manage later changes. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
 | [Independent transfer](messages.md) | A single encrypted object with no persistent conversation. | Requires a fresh prekey per Queued recipient. One failed object need not interrupt other deliveries. |
 
-**Why one chat protocol?** MLS gives both sizes the same authentication, delivery, update and recovery machinery. The app can expand a two-person thread without a new handshake between the existing members or copying private history. MLS advances sender keys on each message. Recovery after a temporary compromise depends on fresh path updates and erasure. An active user's first send after 24 hours without a local update triggers a refresh. A quiet conversation can go longer without one.
-
-The [Triple Ratchet design](sessions.md) remains a separate experiment for comparison. It mixes new classical and post-quantum secrets through conversational traffic and needs a separate protocol for groups. It has no in-place upgrade to MLS. Do not enable it by default, automatically negotiate between protocols or use it as a fallback. Both approaches still need independent review.
+**Why MLS?** One protocol lets a private chat grow into a group without sharing earlier messages. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) for direct chats would add a second key-management system and require a protocol switch when someone joins.
 
 See the [native macOS requirements](macos.md) and [executable cross-language examples](conformance/README.md).
 
 ## Basis for the defaults
 
-NIST finalized [FIPS 203 for ML-KEM](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204 for ML-DSA](https://csrc.nist.gov/pubs/fips/204/final) in 2024. Use their middle parameter sets for this profile. ML-DSA-65 keeps signing within a single standard, with less wire overhead than ML-DSA-87. Requiring a second classical signature on every administrative and witness action would add another verification path. Keep the hybrid hedge for confidentiality, where an observer can record encrypted files now and try to open them years later.
+NIST finalized [FIPS 203 for ML-KEM](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204 for ML-DSA](https://csrc.nist.gov/pubs/fips/204/final) in 2024. Use ML-KEM-768 and ML-DSA-65 for native Keys records. The [MLS suite](groups.md#cryptographic-profile) uses ML-DSA-44 internally. ML-DSA-65 keeps signing within a single standard, with less wire overhead than ML-DSA-87. Requiring a second classical signature on every administrative and witness action would add another verification path. Keep the hybrid hedge for confidentiality, where an observer can record encrypted files now and try to open them years later.
 
-The hybrid suite **remains a draft**. The [IETF HPKE work](https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/) specifies how hybrid KEMs fit into HPKE. Pin the exact drafts in the [wire profile](messages.md#suite) and review changes before release. Rust support exists in [ml-dsa](https://docs.rs/ml-dsa/0.1.3/ml_dsa/) and [hpke](https://docs.rs/hpke/0.15.3/hpke/kem/). Apple exposes [ML-DSA-65](https://developer.apple.com/documentation/cryptokit/mldsa65) and [X-Wing HPKE](https://developer.apple.com/documentation/cryptokit/hpke/ciphersuite/xwingmlkem768x25519_sha256_aes_gcm_256). The Swift fixture writer is an independent interoperability check. Production cryptography stays in Rust.
+The hybrid HPKE and MLS suites **remain drafts**. The [IETF HPKE work](https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/) specifies how hybrid KEMs fit into HPKE. Pin the drafts separately for [standalone objects](messages.md#suite) and [chat](groups.md#cryptographic-profile) and review changes before release. Rust support exists in [ml-dsa](https://docs.rs/ml-dsa/0.1.3/ml_dsa/) and [hpke](https://docs.rs/hpke/0.15.3/hpke/kem/). Apple exposes [ML-DSA-65](https://developer.apple.com/documentation/cryptokit/mldsa65) and [X-Wing HPKE](https://developer.apple.com/documentation/cryptokit/hpke/ciphersuite/xwingmlkem768x25519_sha256_aes_gcm_256). The Swift fixture writer is an independent interoperability check. Production cryptography stays in Rust.
 
 ## Why change the existing design?
 
@@ -42,15 +42,15 @@ The hybrid suite **remains a draft**. The [IETF HPKE work](https://datatracker.i
 
 ## What the review changed
 
-**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every native Keys signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. The ID is a compact commitment, so a history reader also needs the initial public descriptor. A self-contained signature carries its own verification key without asserting ownership.
+**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every native Keys signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. The ID is a compact commitment, so a history reader also needs the initial public descriptor. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
 
 **History and public claims.** Enforce typed transitions, single active claim, explicit withdrawal and permanent retirement. Link the authenticated prefix, which stays stable across randomized signatures, and verify all approvals separately. Publish a short commitment to the exact claim at the account. This avoids posting thousands of bytes of signatures and repeating identity fields in a second signed format.
 
 **Recovery.** A backup of one all-powerful root helps with loss but gives a thief equal authority. Require two ordinary signatures from separate custodians, following the [threshold authority principle](https://theupdateframework.github.io/specification/latest/#role-root). Never assemble both private keys on one Mac. A writer journal prevents routine accidental forks. It cannot repair a split history automatically.
 
-**Availability.** A cache cannot tell Bob about a revocation he has never seen. Lowering the vote count during an outage would undermine that check. Replace the previous three-of-four proposal with a larger quorum and mirrored histories. If Alice loses a signing device, two administrators can replace the set and working keys. Even if the directory and two witnesses are down, Bob can fetch the replacement from a mirror. He must check a new account post after recovery.
+**Availability.** A cache cannot tell Bob about a revocation he has never seen. Lowering the vote count during an outage would undermine that check. Require five of seven witnesses and mirror public histories. If Alice loses a signing device, two administrators can replace the set and working keys. Even if the directory and two witnesses are down, Bob can fetch the replacement from a mirror. He must check a new account post after recovery.
 
-**Forward secrecy.** Hybrid encryption to a reusable key still permits that key to decrypt old ciphertext. Give every recipient a fresh key per transfer. [Queued](queued.md#what-comes-from-signal) adapts Signal’s prekey idea to offline files and messages. Live keeps the one-use key only in memory. Archive explicitly preserves the ability to reopen. An unread Queued file is exposed if someone copies its waiting private key. Deletion on the receiving device determines when that exposure ends.
+**Forward secrecy.** MLS advances sender keys with each message. Recovery after temporary compromise depends on fresh path updates and effective erasure. Standalone transfers follow separate rules. [Queued](queued.md) uses signed one-time prekeys for offline transfers. Live keeps the one-use key only in memory. Archive explicitly preserves the ability to reopen. An unread Queued file is exposed if someone copies its waiting private key. Deletion on the receiving device determines when that exposure ends.
 
 ## Release gates
 

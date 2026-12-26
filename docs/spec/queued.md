@@ -4,13 +4,7 @@ Bob enables offline delivery on one Mac. Before going offline he publishes a sma
 
 **When protection starts.** A copy of Bob's device state while the private prekey is still present can expose the pending file. After Alice erases her temporary secrets and every recipient erases its private prekey, content key and staging keys, later compromise of their remaining key stores should leave previously recorded ciphertext confidential. This assumes honest endpoints, independent generation and effective deletion. Upload, allocation, transport delivery and a displayed expiry time do not establish deletion. Saved plaintext remains readable.
 
-## What comes from Signal
-
-[Signal PQXDH §§3–4](https://signal.org/docs/specifications/pqxdh/) lets a recipient leave public key bundles on a server before going offline. The server hands out one-time keys and removes them from inventory. The recipient deletes the corresponding private keys after successful initial decryption. PQXDH also allows a signed last-resort post-quantum key when one-time stock runs out. When no one-time keys are used, the recipient must rotate and erase the relevant reusable secrets before later compromise stops threatening that initial exchange.
-
-For ongoing conversations Signal derives new message keys and mixes in fresh secrets. Its [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/#the-triple-ratchet-combining-secure-messaging-protocols-for-hybrid-security) combines the Double Ratchet with the [Sparse Post-Quantum Ratchet](https://signal.org/blog/spqr/). That state lets an established conversation continue without fetching a new bundle for each message.
-
-Keys borrows asynchronous one-time key distribution. Each independent Queued file or message consumes one signed X-Wing prekey per recipient. The [Keys envelope](messages.md#envelope) already wraps an independent random content key. Independent objects have no conversation ratchet, last-resort key or automatic healing. Stock is finite while offline. [MLS conversations](groups.md) use dedicated KeyPackages, including for one-to-one chats. A signed Queued file can carry an invitation. The [Triple Ratchet experiment](sessions.md#setup) has a separate test-only setup envelope.
+Each standalone Queued object consumes one signed X-Wing prekey per recipient. If the pool runs out, sending waits for a refill. [MLS chats](groups.md) use their own KeyPackages. A signed Queued file may carry an MLS invitation, but its prekey never becomes an MLS key.
 
 ## 1. Prepare the receiving device
 

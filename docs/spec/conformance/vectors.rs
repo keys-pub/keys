@@ -237,26 +237,11 @@ fn witness_challenge_and_threshold() {
 }
 
 fn valid_signature(v: &Value, signed: &[u8], mode: u8, binding: [u8; 32]) -> bool {
-    valid_signature_over(
-        v,
-        signed,
-        mode,
-        binding,
-        v["message"].as_str().unwrap().as_bytes(),
-    )
-}
-
-fn valid_signature_over(
-    v: &Value,
-    signed: &[u8],
-    mode: u8,
-    binding: [u8; 32],
-    text: &[u8],
-) -> bool {
     let key = signing(4);
     let Some(body) = authenticated(signed, 5431, "content", &key) else {
         return false;
     };
+    let text = v["message"].as_str().unwrap().as_bytes();
     body == [
         key.encode().as_slice(),
         &bytes(&v["identity"]),
@@ -382,29 +367,19 @@ fn bob_at_creation(v: &Value) -> ([u8; 32], [u8; 32]) {
     (bob, hash(&input("head", &create[..create.len() - 2 * SIG])))
 }
 
-// Pin the public bytes as well as the authorized epoch.
+// This fixture has one prekey. Pin the public bytes as well as the authorized epoch.
 fn prekey_handle(
     record: &[u8],
     owner: ([u8; 32], [u8; 32]),
     now: u64,
     window: u64,
 ) -> Option<[u8; 32]> {
-    pinned_prekey(record, owner, now, window, 25)
-}
-
-fn pinned_prekey(
-    record: &[u8],
-    owner: ([u8; 32], [u8; 32]),
-    now: u64,
-    window: u64,
-    seed: u8,
-) -> Option<[u8; 32]> {
     let body = authenticated(record, 4630, "prekey", &signing(17))?;
     let issued = u64::from_be_bytes(body[64..72].try_into().ok()?);
     if body[..32] != owner.0
         || body[32..64] != owner.1
         || !(issued..issued.checked_add(window)?).contains(&now)
-        || body[72..] != *Wing::sk_to_pk(&wing(seed)).to_bytes()
+        || body[72..] != *Wing::sk_to_pk(&wing(25)).to_bytes()
     {
         return None;
     }
@@ -451,69 +426,6 @@ fn queued_prekey_and_take() {
     }
 }
 
-// A single-slot, single-chunk model. Option represents availability, not durable erasure.
-fn open_single(
-    v: &Value,
-    data: &[u8],
-    pending: &mut Option<<Wing as Kem>::PrivateKey>,
-    text: &[u8],
-    handle: [u8; 32],
-    flags: u8,
-) -> Option<()> {
-    let mode = match flags {
-        5 => 3,
-        9 => 4,
-        _ => return None,
-    };
-    if data.len() != 15 + SLOT + text.len() + 5431 + 16 {
-        return None;
-    }
-    let (header, ciphertext) = data.split_at(15 + SLOT);
-    let (a, slot) = header.split_at(15);
-    if a != [
-        b"KEYS".as_slice(),
-        &[VERSION, flags, 1],
-        &(text.len() as u64).to_be_bytes(),
-    ]
-    .concat()
-        || slot[..32] != handle
-    {
-        return None;
-    }
-    let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[32..1152]).ok()?;
-    let info = input("wrap", &[a, &[0], &handle].concat());
-    let k = hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
-        &OpModeR::Base,
-        pending.as_ref()?,
-        &enc,
-        &info,
-        &slot[1152..],
-        a,
-    )
-    .ok()?;
-    let binding = hash(header);
-    let aad = input(
-        "chunk",
-        &[binding.as_slice(), &0u64.to_be_bytes(), &[1]].concat(),
-    );
-    let plain = ChaCha20Poly1305::new_from_slice(&k)
-        .ok()?
-        .decrypt(
-            &[0; 12].into(),
-            Payload {
-                msg: ciphertext,
-                aad: &aad,
-            },
-        )
-        .ok()?;
-    let (message, sig) = plain.split_at(text.len());
-    if message != text || !valid_signature_over(v, sig, mode, binding, text) {
-        return None;
-    }
-    pending.take()?;
-    Some(())
-}
-
 #[test]
 fn open_queued_once_after_allocation_closes() {
     let v = fixtures();
@@ -524,8 +436,55 @@ fn open_queued_once_after_allocation_closes() {
     assert!(prekey_handle(&record, bob, now, WEEK).is_none());
     let handle = prekey_handle(&record, bob, now, 2 * WEEK).unwrap();
     let mut object = bytes(&v["queued"]);
-    let open = |data: &[u8], pending: &mut Option<<Wing as Kem>::PrivateKey>| {
-        open_single(&v, data, pending, text, handle, 5)
+    // A single-slot, single-chunk model. Option represents availability, not durable erasure.
+    let open = |data: &[u8], pending: &mut Option<<Wing as Kem>::PrivateKey>| -> Option<()> {
+        if data.len() != 15 + SLOT + text.len() + 5431 + 16 {
+            return None;
+        }
+        let (header, ciphertext) = data.split_at(15 + SLOT);
+        let (a, slot) = header.split_at(15);
+        if a != [
+            b"KEYS".as_slice(),
+            &[VERSION, 5, 1],
+            &(text.len() as u64).to_be_bytes(),
+        ]
+        .concat()
+            || slot[..32] != handle
+        {
+            return None;
+        }
+        let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[32..1152]).ok()?;
+        let info = input("wrap", &[a, &[0], &handle].concat());
+        let k = hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
+            &OpModeR::Base,
+            pending.as_ref()?,
+            &enc,
+            &info,
+            &slot[1152..],
+            a,
+        )
+        .ok()?;
+        let binding = hash(header);
+        let aad = input(
+            "chunk",
+            &[binding.as_slice(), &0u64.to_be_bytes(), &[1]].concat(),
+        );
+        let plain = ChaCha20Poly1305::new_from_slice(&k)
+            .ok()?
+            .decrypt(
+                &[0; 12].into(),
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .ok()?;
+        let (message, sig) = plain.split_at(text.len());
+        if message != text || !valid_signature(&v, sig, 3, binding) {
+            return None;
+        }
+        pending.take()?;
+        Some(())
     };
     for seed in [18, 12] {
         assert_eq!(open(&object, &mut Some(wing(seed))), None);
