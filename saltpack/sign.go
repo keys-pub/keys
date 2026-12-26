@@ -3,7 +3,9 @@ package saltpack
 import (
 	"bufio"
 	"io"
+	"io/ioutil"
 	"os"
+	"path/filepath"
 	"strings"
 
 	ksaltpack "github.com/keybase/saltpack"
@@ -204,11 +206,11 @@ func SignFile(in string, out string, key *keys.EdX25519Key, armored bool, detach
 		return errors.Errorf("out not specified")
 	}
 
-	outTmp := out + ".tmp"
-	outFile, err := os.Create(outTmp)
+	outFile, err := ioutil.TempFile(filepath.Dir(out), "."+filepath.Base(out)+".*.tmp")
 	if err != nil {
 		return err
 	}
+	outTmp := outFile.Name()
 	defer func() {
 		_ = outFile.Close()
 		_ = os.Remove(outTmp)
@@ -277,11 +279,11 @@ func VerifyFile(in string, out string) (keys.ID, error) {
 		return "", errors.Wrapf(err, "failed to verify file")
 	}
 
-	outTmp := out + ".tmp"
-	outFile, err := os.Create(outTmp)
+	outFile, err := ioutil.TempFile(filepath.Dir(out), "."+filepath.Base(out)+".*.tmp")
 	if err != nil {
 		return "", err
 	}
+	outTmp := outFile.Name()
 	defer func() {
 		_ = outFile.Close()
 		_ = os.Remove(outTmp)

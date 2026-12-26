@@ -1,0 +1,148 @@
+# Keys for macOS and Keys Protocol 1
+
+## User request
+
+We want to create a new from scratch version of the macos version of Keys app from keys.pub ([https://keys.pub](https://keys.pub))
+
+First create a spec based on the current version of the app and the cryptographic protocol.
+Evaluate the spec and fix the problems with it.
+One problem I think is it lacks versioning in case changes need to be made.
+And verifying the signature by reading bytes 9:97 seems bad, if we had the key id first then it would be easier. We stgill want to avoid parsing before verifying the content ([https://keys.pub/docs/specs/sigchain.html#verifying-the-signature](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature)).
+
+So create a new spec. When starting out, understand the reason for this new protoocl and why it is better. Then evaluate it and decisde whether there are more improvements to make as part of the analysis.
+
+## Follow-up
+
+FYI, we'll want this new version to be written completely from scratch in rust... with a native swift frontend btw. This shouldn't matter too much when coming up with the spec.
+
+## Delegated PR monitoring prompt (GPT-6 Luna)
+
+Monitor the GitHub PR for spec/macos-sigchain-v2 in keys-pub/keys through completion using gh. Report the URL, head and all checks. Diagnose and fix any failures within this change's scope, commit and push fixes to that branch, and monitor the latest head again. Do not weaken or bypass checks, change repository settings, or merge. Report unrelated baseline or infrastructure failures with evidence before changing unrelated code. The delegation is already logged in docs/prompts.
+
+## Delegated CI follow-up (GPT-6 Luna)
+
+Please address the observed baseline CI failures in a separate commit on this branch. Keep all assertions about encoded bytes and signatures, using the repo's in-memory HTTP fixtures for dead or unstable endpoints and comparing dumps without allocator capacity. Use compatible Go and lint tool versions for CI. Fix the security job tooling if needed without disabling rules. Add a Rust conformance test job for docs/spec/conformance. Do not modify production crypto or suppress findings. Push and monitor all checks. I will log this prompt, so include the prompt file in your commit.
+
+## Delegated status check
+
+Please send an interim status on CI diagnostics and progress. My local specification update is already committed at 1f914f3 and will be included when you push.
+
+## Delegated commit confirmation
+
+The prompt log is complete. Include it in your commit and proceed.
+
+## Delegated test review
+
+In the new HTTP fixture callbacks, assert each exact expected URL so a routing regression still fails locally. Reuse the expected proof string with JSON encoding or existing testdata instead of duplicating long literals. Please use cargo test --locked in CI, check out before setup-go for the module cache, and avoid pinning the Go test matrix to an outdated patch unnecessarily.
+
+## Delegated security check repair
+
+I ran gosec v2.22.4 locally and confirmed three G304 findings in temporary output creation for Backup, SignFile and VerifyFile. Please fix those CI findings in a separate commit with exclusive randomly named mode-0600 temporary files in the destination directory, keeping rename, cleanup, Go module compatibility and all cryptographic processing intact. Include regression coverage for preserving preexisting .tmp siblings. I logged this prompt.
+
+## Follow-up on protocol scope
+
+Let's create a completely new cryptographic protocol spec which fixes all the issues with the current one.
+We don't need compatibility.
+
+## Delegated CI coordination
+
+The new protocol will be called Keys Protocol 1 with no legacy support. Keep the same conformance path and command, and call the job step "Test Keys protocol vectors". I am replacing the spec and vectors. Only stage your CI and Go changes and the prompts file. Keep monitoring after your push.
+
+## Delegated linter follow-up
+
+The job log is available via gh api repos/keys-pub/keys/actions/jobs/159189999395/logs --allow-escape-sequences. golangci-lint-action@v2 reinstalls Go 1.27.5 after setup-go selected 1.24.13. Please ensure the linter uses the intended compatible Go version and rerun. Include the prompt log with this fix.
+
+## Delegated final monitoring
+
+Monitor the latest Keys Protocol 1 head on PR #176 through completion, including the updated five Rust tests. Fix any remaining CI failures within scope without bypassing checks. I have logged this prompt.
+
+## Delegated final lint repair
+
+Latest head fe80843 has exactly two SA1006 findings per check-run annotations in users/github_test.go:93 and users/reddit_test.go:28. Please switch t.Logf(msg) to t.Log(msg), include the updated prompt log, and push now if you haven't yet. Watch the new head.
+
+## Delegated final head verification
+
+Please monitor the final prompt-log commit on PR #176 as well. I am committing the prompt log myself. Report the final checked head and conclusions without any more edits if green.
+
+## Follow-up on post-quantum defaults and recovery
+
+- Can we use post quantum keys (based on recent developments?) Change the default key types. (No compatibility needs, still in the design phase.)
+- Can we address "Root compromise, witness availability and forward secrecy are explicitly documented limitations."
+
+## Delegated post-quantum PR verification
+
+Monitor the updated head of keys-pub/keys PR #176 on spec/macos-sigchain-v2 through completion using gh. Diagnose and fix failures within this change's scope without weakening or bypassing checks, commit and push any fixes, and monitor the latest head again. Do not merge or change settings. Report final SHA and check results. This prompt is already logged.
+
+## Follow-up on asynchronous forward secrecy
+
+Can we get forward secrecy without requiring the recipient to be online? How does Signal handle this, and can we incorporate something similar into the spec?
+
+## Delegated verification of Queued delivery
+
+Monitor the latest Queued delivery commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including waiting for queued macOS runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on persistent sessions
+
+Can we incorporate something like Signal's Triple Ratchet into the spec now? What would the advantages and disadvantages be over the current design?
+
+## Follow-up on group messaging
+
+I want group chats to work well in this architecture too.
+
+## Delegated direct and group chat PR verification
+
+Monitor the latest direct and group chat commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix any failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on a common MLS conversation protocol
+
+Could we use MLS for one-to-one conversations too? what if we want a 1-1 chat to become a group chat?
+
+## Delegated verification of two-member MLS and expansion
+
+Monitor the latest two-member MLS and chat expansion commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on MLS as the only chat protocol
+
+Ok lets go fulling into MLS and remove the stuff we won't be using from the spec. Leave a short note on why we are not using triple ratchet etc.
+
+## Delegated MLS-only verification
+
+Monitor the latest MLS-only cleanup commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on simplifying file transfers with MLS
+
+Do we still need Queued and Live for file transfers? Could we use MLS for those too and simplify the protocol further?
+
+## Delegated MLS file transfer verification
+
+Monitor the latest MLS attachment commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on portable archives and MLS
+
+Do we still need a separate protocol for Archive? Could we use MLS for that too and still have portable encrypted files that can be reopened later?
+
+## Delegated archive verification
+
+Monitor the latest archive portability commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on simplifying the protocol and sharing HPKE
+
+Review everything for simplifcation. Dont make mistakes.
+
+Could we use the same HPKE ciphersuite that MLS uses for Archive too to simplify the cryptographic primitives we need to support?
+
+## Delegated shared HPKE and simplification verification
+
+Monitor the latest shared HPKE and witness simplification commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on a common signature and hash profile
+
+Could we use ML-DSA-44 and SHA-384 everywhere too? What would the tradeoffs be? Remember we don't need compatibility with anything.
+
+## Delegated common signature and hash verification
+
+Monitor the latest ML-DSA-44 and SHA-384 commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Delegated follow-up on signature key generation
+
+The PR now includes the FIPS 204 key generation requirement and a history head check. Monitor the new head of keys-pub/keys PR #176 through all checks, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes and monitor the resulting head again. Do not merge or change settings. Report the final SHA and results. This prompt is already logged.

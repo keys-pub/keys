@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/ioutil"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/pkg/errors"
@@ -14,13 +15,12 @@ import (
 
 // Backup into {path}.tgz.
 func Backup(path string, kr Keyring, now time.Time) error {
-	tmpPath := path + ".tmp"
-	defer func() { _ = os.Remove(tmpPath) }()
-
-	file, err := os.Create(tmpPath)
+	file, err := ioutil.TempFile(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpPath := file.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	if err := backup(file, kr, now); err != nil {
 		_ = file.Close()
