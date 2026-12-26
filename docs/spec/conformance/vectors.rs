@@ -313,6 +313,54 @@ fn unseal(blob: &[u8], key: &[u8], binding: &[u8; 32], n: usize) -> Option<Vec<u
     Some(plain)
 }
 
+fn unwrap_slot(
+    a: &[u8],
+    slot: &[u8],
+    index: u8,
+    recipient: &<Wing as Kem>::PrivateKey,
+) -> Option<Vec<u8>> {
+    let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[..1120]).ok()?;
+    hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
+        &OpModeR::Base,
+        recipient,
+        &enc,
+        &input("wrap", &[a, &[index]].concat()),
+        &slot[1120..],
+        a,
+    )
+    .ok()
+}
+
+#[test]
+fn archive_reopens_with_original_key_after_rotation() {
+    let v = fixtures();
+    let object = bytes(&v["archive"]);
+    let text = v["message"].as_str().unwrap().as_bytes();
+    // Each call starts with just the signed fixture and one private key.
+    // No saved file key, slot number or chat state crosses calls.
+    let open = |recipient: &<Wing as Kem>::PrivateKey| {
+        let (header, blob) = object.split_at(15 + usize::from(object[6]) * SLOT);
+        let (a, slots) = header.split_at(15);
+        let mut matches = slots
+            .chunks_exact(SLOT)
+            .enumerate()
+            .filter_map(|(i, slot)| unwrap_slot(a, slot, i as u8, recipient));
+        let key = matches.next()?;
+        assert!(matches.next().is_none());
+        let binding = hash(header);
+        let plain = unseal(blob, &key, &binding, text.len() + 5431)?;
+        let (original, trailer) = plain.split_at(text.len());
+        assert!(valid_signature(&v, trailer, 1, binding));
+        Some(original.to_vec())
+    };
+    let saved = wing(5).to_bytes();
+    assert_eq!(open(&wing(5)).as_deref(), Some(text));
+    assert!(open(&wing(10)).is_none()); // Alice's recovery key pair
+    assert!(open(&wing(20)).is_none()); // subsequent rotation
+    let restored = <Wing as Kem>::PrivateKey::from_bytes(&saved).unwrap();
+    assert_eq!(open(&restored).as_deref(), Some(text));
+}
+
 #[test]
 fn archive_export() {
     let v = fixtures();
@@ -336,20 +384,10 @@ fn archive_export() {
         );
         let binding = hash(header);
         for (i, slot) in slots.chunks_exact(SLOT).enumerate() {
-            let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[..1120]).unwrap();
-            let unwrap = |seed, index| {
-                hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
-                    &OpModeR::Base,
-                    &wing(seed),
-                    &enc,
-                    &input("wrap", &[a, &[index]].concat()),
-                    &slot[1120..],
-                    a,
-                )
-            };
-            assert!(unwrap(seeds[i], 1 - i as u8).is_err());
-            assert!(unwrap(10, i as u8).is_err());
-            let key = unwrap(seeds[i], i as u8).unwrap();
+            let recipient = wing(seeds[i]);
+            assert!(unwrap_slot(a, slot, 1 - i as u8, &recipient).is_none());
+            assert!(unwrap_slot(a, slot, i as u8, &wing(10)).is_none());
+            let key = unwrap_slot(a, slot, i as u8, &recipient).unwrap();
             let n = text.len() + if flags == 1 { 5431 } else { 0 };
             assert!(unseal(&blob[..blob.len() - 1], &key, &binding, n).is_none());
             let plain = unseal(blob, &key, &binding, n).unwrap();

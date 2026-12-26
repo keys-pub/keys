@@ -116,3 +116,11 @@ Do we still need Queued and Live for file transfers? Could we use MLS for those 
 ## Delegated MLS file transfer verification
 
 Monitor the latest MLS attachment commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on portable archives and MLS
+
+Do we still need a separate protocol for Archive? Could we use MLS for that too and still have portable encrypted files that can be reopened later?
+
+## Delegated archive verification
+
+Monitor the latest archive portability commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

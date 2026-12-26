@@ -46,7 +46,7 @@ Alice’s permanent ID is `keys1qxwlfrrc77dxwv4jdmkyl7l2g52r3a8vcy7dhpu9plccsy0q
 | `detached` | 5,431 | Alice signs the exact text in standalone mode. |
 | `attachment`, `blob` | 114 and 29 | MLS application payload and encrypted file for Alice’s 13-byte message in a two-person conversation with Bob, MLS epoch 7 |
 | `boundaries` | Four 114-byte descriptors | Each covers a file filled with `0xA5` of length 0, 1,048,575, 1,048,576 or 1,048,577 bytes respectively. Rust regenerates each ciphertext and compares its digest with CryptoKit's. |
-| `archive` | 7,811 | Bob and Alice can each open a signed, two-recipient archive. |
+| `archive` | 7,811 | Bob and Alice can each open a signed, two-recipient archive. Alice can reopen it with her restored original key without MLS state. Neither replacement key works. |
 | `emptyArchive` | 1,199 | Bob opens an unsigned, empty archive with one authenticated empty chunk. |
 
 The Rust suite also constructs each possible pair of recovery approvals, checks that duplicate or superseded approvals fail, and uses a callback that panics if a damaged frame reaches the decoder. It checks mismatched challenges, positions, heads and signature domains, enumerates all subsets of seven witnesses, and rejects incorrect wrap indices and truncated payloads.

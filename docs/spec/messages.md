@@ -74,6 +74,10 @@ The descriptor is the entire 114-byte MLS application payload, including the com
 
 ## Archive envelope
 
+**Why keep an archive header?** Alice should be able to copy one file to a new Mac and open it repeatedly offline with her matching archive private key, even if she never joined a chat. Attachments and archives use the [same file encryption](#file-chunks). Only the way a recipient obtains the file key needs to differ. MLS delivers it in a conversation. An archive carries a copy encrypted to each selected recipient in its own header. Opening the file needs no conversation, delivery service or per-file key database.
+
+MLS could deliver a key for long-term storage, but each recipient would have to save and restore that key separately. An [MLS exporter](https://www.rfc-editor.org/rfc/rfc9420.html#section-8.5) also depends on a particular group epoch. A later epoch cannot regenerate its output. Never retain old MLS state or replay a Welcome to reopen files. Follow the [MLS deletion schedule](https://www.rfc-editor.org/rfc/rfc9420.html#section-9.2).
+
 For Archive, use only the current authorized archive public key of each recipient. Warn that a later compromise of any surviving archive secret can expose recorded files. This follows from [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive mode never claims forward secrecy. Use signed archives by default within this mode. Require explicit confirmation to omit a sender signature.
 
 Resolve 1–32 unique recipient identities and distinct public keys. Randomly permute the list. Use a fresh random 32-byte content key C for every new object and an independent fresh HPKE encapsulation per slot. Flags are exactly `00` for unsigned Archive or `01` for signed Archive. Reject all others. L is the byte length of M alone.
@@ -105,6 +109,8 @@ Each ciphertext ends with its tag. Never reuse C to modify or resume encryption.
 For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted payload length is `n + 16*q`. Check arithmetic and EOF. For attachments n is L. For signed Archive n includes the additional 5,431 bytes.
 
 ## Opening an archive
+
+Opening is read-only and repeatable. After rotation, allow an explicitly retained historical archive private key for decryption only. The replacement key and identity recovery alone cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
 
 1. Inspect only fixed routing fields, bounded slots and ciphertext boundaries before authentication. Require exact magic, version, allowed flags, count and length bounds. Accept only `15 + 1168*count + n + 16*q` bytes. No trailing objects.
 2. Try at most the declared count with one selected private key and require exactly one success. Use the same HPKE inputs and require a 32-byte C. Never expose per-slot failures.
