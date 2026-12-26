@@ -108,3 +108,11 @@ Ok lets go fulling into MLS and remove the stuff we won't be using from the spec
 ## Delegated MLS-only verification
 
 Monitor the latest MLS-only cleanup commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.
+
+## Follow-up on simplifying file transfers with MLS
+
+Do we still need Queued and Live for file transfers? Could we use MLS for those too and simplify the protocol further?
+
+## Delegated MLS file transfer verification
+
+Monitor the latest MLS attachment commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Fix failures within scope without weakening checks, commit and push any required fixes, and monitor the new head again. Do not merge or change settings. Report the final head SHA and results. This prompt is already logged.

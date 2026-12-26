@@ -6,11 +6,11 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, offers, witness receipts and MLS credentials. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
-| [X-Wing for standalone transfers](messages.md#suite) | ML-KEM-768 and X25519 together protect Queued, Live and Archive content keys. | Each recipient adds 1,200 bytes. The hybrid HPKE profile is still a draft. |
+| [ML-DSA-65 for Keys signatures](history.md) | Keys signatures authorize history, content, witness receipts and MLS credentials. Inside MLS, group members sign with ML-DSA-44. | A 1,952-byte public key and 3,309 bytes per signature. No second signature algorithm if ML-DSA itself fails. |
+| [X-Wing for archive exports](messages.md#suite) | ML-KEM-768 and X25519 protect the archive key for each selected recipient. | Each recipient adds 1,168 bytes. The hybrid HPKE profile is still a draft. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
-| [Queued by default for independent transfers](queued.md) | Prepublished one-time keys let Alice send to an offline recipient. Recorded transfers should stay confidential after all participants erase the relevant secrets. | Finite stock, delayed protection and a single receiving device. Live avoids storing private prekeys. Archive stays reopenable and lacks forward secrecy. |
+| [MLS attachments](messages.md#mls-attachments) | One encrypted file serves the current roster. MLS carries its key and digest. Recipients can download later. | Requires a conversation and temporary encrypted storage. A retained file key can expose the file. |
 
 ## Conversations
 
@@ -18,10 +18,11 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Use | Setup and steady state | Main tradeoff |
 | --- | --- | --- |
-| [One-to-one chat](groups.md) | Two people share an MLS group. Both must approve its first expansion. | Initial setup needs a KeyPackage and acceptance. A lost device requires a fresh conversation. |
+| [One-to-one chat](groups.md) | Two people share an MLS group. Both must approve its first expansion. | An offline first contact needs a published KeyPackage. Opening the request requires acceptance. A lost device requires a fresh conversation. |
 | [Add a third person](groups.md#expanding-a-direct-chat) | A single MLS commit changes the verified audience and moves the same thread to group mode. The newcomer starts at the new epoch. | The group ID links the two stages. Choose a separate group to keep the private conversation open. |
 | [Group chat](groups.md) | One MLS application ciphertext per message. Administrators manage later changes. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
-| [Independent transfer](messages.md) | A single encrypted object with no persistent conversation. | Requires a fresh prekey per Queued recipient. One failed object need not interrupt other deliveries. |
+| [Send a file](messages.md#mls-attachments) | Upload one encrypted object and send one 114-byte MLS application payload, even for an offline recipient. | A download needs the original message and object before expiry. |
+| [Export an archive](messages.md#archive-envelope) | Create a portable encrypted copy that reopens outside a conversation. | Anyone with a matching archive secret can decrypt a saved copy later. |
 
 **Why MLS?** One protocol lets a private chat grow into a group without sharing earlier messages. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) for direct chats would add a second key-management system and require a protocol switch when someone joins.
 
@@ -50,10 +51,10 @@ The hybrid HPKE and MLS suites **remain drafts**. The [IETF HPKE work](https://d
 
 **Availability.** A cache cannot tell Bob about a revocation he has never seen. Lowering the vote count during an outage would undermine that check. Require five of seven witnesses and mirror public histories. If Alice loses a signing device, two administrators can replace the set and working keys. Even if the directory and two witnesses are down, Bob can fetch the replacement from a mirror. He must check a new account post after recovery.
 
-**Forward secrecy.** MLS advances sender keys with each message. Recovery after temporary compromise depends on fresh path updates and effective erasure. Standalone transfers follow separate rules. [Queued](queued.md) uses signed one-time prekeys for offline transfers. Live keeps the one-use key only in memory. Archive explicitly preserves the ability to reopen. An unread Queued file is exposed if someone copies its waiting private key. Deletion on the receiving device determines when that exposure ends.
+**Forward secrecy.** MLS advances sender keys with each message. Recovery after temporary compromise depends on fresh path updates and effective erasure. Attachments use independent file keys inside authenticated MLS messages. A pending download remains exposed to compromise of that key until deletion. Online delivery uses the same format as offline delivery and carries no memory-only guarantee. Exporting an archive deliberately gives up forward secrecy to preserve later access.
 
 ## Release gates
 
-Require independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, prekey exhaustion, crash-safe consumption and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
+Require independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, KeyPackage exhaustion, attachment expiry, crash recovery and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
 
 The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.

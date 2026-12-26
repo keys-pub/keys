@@ -18,7 +18,7 @@ mod chat;
 type Public = VerifyingKey<MlDsa65>;
 type Roots = [Public; 3];
 const SIG: usize = 3309;
-const SLOT: usize = 1200;
+const SLOT: usize = 1168;
 const VERSION: u8 = 1;
 
 fn fixtures() -> Value {
@@ -260,99 +260,6 @@ fn detached_signature() {
     assert!(valid_signature(&v, &bytes(&v["detached"]), 0, [0; 32]));
 }
 
-fn check_offer(v: &Value, i: usize) -> [u8; 32] {
-    let offer = bytes(&v["offers"][i]);
-    let alice = bytes(&v["identity"]);
-    let epoch = bytes(&v["heads"][0]);
-    let (signer, owner, owner_epoch) = if i == 0 {
-        let (bob, head) = bob_at_creation(v);
-        (17, bob.to_vec(), head.to_vec())
-    } else {
-        (4, alice.clone(), epoch.clone())
-    };
-    let body = authenticated(&offer, 4718, "offer", &signing(signer)).unwrap();
-    assert_eq!(
-        body,
-        [
-            owner,
-            owner_epoch,
-            alice,
-            epoch,
-            vec![22 + i as u8; 32],
-            Wing::sk_to_pk(&wing(12 + i as u8)).to_bytes().to_vec()
-        ]
-        .concat()
-    );
-    hash(&input("handle", &offer[..offer.len() - SIG]))
-}
-
-#[test]
-fn open_live_and_archive_envelopes() {
-    let v = fixtures();
-    let text = v["message"].as_str().unwrap().as_bytes();
-    assert_eq!(Wing::KEM_ID, 0x647a);
-    for (name, flags, seeds) in [("live", 3, &[12u8, 13][..]), ("archive", 1, &[18u8][..])] {
-        let object = bytes(&v[name]);
-        let (header, ciphertext) = object.split_at(15 + seeds.len() * SLOT);
-        let (a, slots) = header.split_at(15);
-        assert_eq!(
-            a,
-            [
-                b"KEYS".as_slice(),
-                &[VERSION, flags, seeds.len() as u8],
-                &(text.len() as u64).to_be_bytes()
-            ]
-            .concat()
-        );
-        let binding = hash(header);
-        let aad = input(
-            "chunk",
-            &[binding.as_slice(), &0u64.to_be_bytes(), &[1]].concat(),
-        );
-        for (i, &seed) in seeds.iter().enumerate() {
-            let slot = &slots[i * SLOT..(i + 1) * SLOT];
-            let handle = if flags == 3 {
-                check_offer(&v, i)
-            } else {
-                [24; 32]
-            };
-            assert_eq!(slot[..32], handle);
-            let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[32..1152]).unwrap();
-            let unwrap = |n, index| {
-                let info = input("wrap", &[a, &[index], &handle].concat());
-                hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
-                    &OpModeR::Base,
-                    &wing(n),
-                    &enc,
-                    &info,
-                    &slot[1152..],
-                    a,
-                )
-            };
-            assert!(unwrap(seed, 1 - i as u8).is_err());
-            if flags == 3 {
-                // A later copy of the recipient's archive key cannot open this slot.
-                assert!(unwrap(if i == 0 { 18 } else { 5 }, i as u8).is_err());
-            }
-            let k = unwrap(seed, i as u8).unwrap();
-            let cipher = ChaCha20Poly1305::new_from_slice(&k).unwrap();
-            let open = |msg: &[u8]| cipher.decrypt(&[0; 12].into(), Payload { msg, aad: &aad });
-            assert!(open(&ciphertext[..ciphertext.len() - 1]).is_err());
-            let plain = open(ciphertext).unwrap();
-            assert_eq!(&plain[..text.len()], text);
-            assert!(valid_signature(
-                &v,
-                &plain[text.len()..],
-                if flags == 3 { 2 } else { 1 },
-                binding,
-            ));
-        }
-    }
-}
-
-const ISSUED: u64 = 1_800_000_000;
-const WEEK: u64 = 604_800;
-
 fn bob_at_creation(v: &Value) -> ([u8; 32], [u8; 32]) {
     let keys = roots(14);
     let bob = identity(&keys);
@@ -367,191 +274,223 @@ fn bob_at_creation(v: &Value) -> ([u8; 32], [u8; 32]) {
     (bob, hash(&input("head", &create[..create.len() - 2 * SIG])))
 }
 
-// This fixture has one prekey. Pin the public bytes as well as the authorized epoch.
-fn prekey_handle(
-    record: &[u8],
-    owner: ([u8; 32], [u8; 32]),
-    now: u64,
-    window: u64,
-) -> Option<[u8; 32]> {
-    let body = authenticated(record, 4630, "prekey", &signing(17))?;
-    let issued = u64::from_be_bytes(body[64..72].try_into().ok()?);
-    if body[..32] != owner.0
-        || body[32..64] != owner.1
-        || !(issued..issued.checked_add(window)?).contains(&now)
-        || body[72..] != *Wing::sk_to_pk(&wing(25)).to_bytes()
-    {
+const CHUNK: usize = 1_048_576;
+const CREATED: u64 = 1_800_000_000;
+const DAY: u64 = 86_400;
+
+fn chunk_context(binding: &[u8; 32], i: usize, last: bool) -> ([u8; 12], Vec<u8>) {
+    let mut nonce = [0; 12];
+    nonce[4..].copy_from_slice(&(i as u64).to_be_bytes());
+    let aad = input(
+        "chunk",
+        &[binding.as_slice(), &nonce[4..], &[u8::from(last)]].concat(),
+    );
+    (nonce, aad)
+}
+
+// The same chunk decoder serves both objects. These examples fit in memory.
+fn unseal(blob: &[u8], key: &[u8], binding: &[u8; 32], n: usize) -> Option<Vec<u8>> {
+    let count = n.div_ceil(CHUNK).max(1);
+    if blob.len() != n.checked_add(count.checked_mul(16)?)? {
         return None;
     }
-    Some(hash(&input("prekey-handle", &record[..record.len() - SIG])))
+    let cipher = ChaCha20Poly1305::new_from_slice(key).ok()?;
+    let mut plain = Vec::new();
+    for (i, part) in blob.chunks(CHUNK + 16).enumerate() {
+        let (nonce, aad) = chunk_context(binding, i, i + 1 == count);
+        plain.extend(
+            cipher
+                .decrypt(
+                    &nonce.into(),
+                    Payload {
+                        msg: part,
+                        aad: &aad,
+                    },
+                )
+                .ok()?,
+        );
+    }
+    Some(plain)
 }
 
 #[test]
-fn queued_prekey_and_take() {
+fn archive_export() {
     let v = fixtures();
-    let bob = bob_at_creation(&v);
-    let mut prekey = bytes(&v["prekey"]);
-    let take = bytes(&v["take"]);
-    let request = authenticated(&take, 3510, "take", &signing(4)).unwrap();
-    assert_eq!(
-        request,
-        [
-            bytes(&v["identity"]),
-            bytes(&v["heads"][0]),
-            bob.0.to_vec(),
-            bob.1.to_vec(),
-            vec![26; 32],
-            (ISSUED + 60).to_be_bytes().to_vec()
-        ]
-        .concat()
-    );
-    assert!(authenticated(&take, 3510, "prekey", &signing(4)).is_none());
-    assert!(authenticated(&take, 3510, "take", &signing(17)).is_none());
-    let handle = prekey_handle(&prekey, bob, ISSUED, WEEK).unwrap();
-    for window in [WEEK, 2 * WEEK] {
-        assert_eq!(prekey_handle(&prekey, bob, ISSUED - 1, window), None);
+    let message = v["message"].as_str().unwrap().as_bytes();
+    assert_eq!(Wing::KEM_ID, 0x647a);
+    for (name, flags, seeds, text) in [
+        ("archive", 1, &[18u8, 5][..], message),
+        ("emptyArchive", 0, &[18u8][..], &[][..]),
+    ] {
+        let object = bytes(&v[name]);
+        let (header, blob) = object.split_at(15 + seeds.len() * SLOT);
+        let (a, slots) = header.split_at(15);
         assert_eq!(
-            prekey_handle(&prekey, bob, ISSUED + window - 1, window),
-            Some(handle)
-        );
-        assert_eq!(prekey_handle(&prekey, bob, ISSUED + window, window), None);
-    }
-    for wrong in [([0; 32], bob.1), (bob.0, [0; 32])] {
-        assert!(prekey_handle(&prekey, wrong, ISSUED, WEEK).is_none());
-    }
-    for pos in [0, 32, 33, 65, 97, 105, 4629] {
-        prekey[pos] ^= 1;
-        assert!(prekey_handle(&prekey, bob, ISSUED, WEEK).is_none());
-        prekey[pos] ^= 1;
-    }
-}
-
-#[test]
-fn open_queued_once_after_allocation_closes() {
-    let v = fixtures();
-    let text = v["message"].as_str().unwrap().as_bytes();
-    let record = bytes(&v["prekey"]);
-    let bob = bob_at_creation(&v);
-    let now = ISSUED + WEEK + 1;
-    assert!(prekey_handle(&record, bob, now, WEEK).is_none());
-    let handle = prekey_handle(&record, bob, now, 2 * WEEK).unwrap();
-    let mut object = bytes(&v["queued"]);
-    // A single-slot, single-chunk model. Option represents availability, not durable erasure.
-    let open = |data: &[u8], pending: &mut Option<<Wing as Kem>::PrivateKey>| -> Option<()> {
-        if data.len() != 15 + SLOT + text.len() + 5431 + 16 {
-            return None;
-        }
-        let (header, ciphertext) = data.split_at(15 + SLOT);
-        let (a, slot) = header.split_at(15);
-        if a != [
-            b"KEYS".as_slice(),
-            &[VERSION, 5, 1],
-            &(text.len() as u64).to_be_bytes(),
-        ]
-        .concat()
-            || slot[..32] != handle
-        {
-            return None;
-        }
-        let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[32..1152]).ok()?;
-        let info = input("wrap", &[a, &[0], &handle].concat());
-        let k = hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
-            &OpModeR::Base,
-            pending.as_ref()?,
-            &enc,
-            &info,
-            &slot[1152..],
             a,
-        )
-        .ok()?;
-        let binding = hash(header);
-        let aad = input(
-            "chunk",
-            &[binding.as_slice(), &0u64.to_be_bytes(), &[1]].concat(),
+            [
+                b"KEYS".as_slice(),
+                &[VERSION, flags, seeds.len() as u8],
+                &(text.len() as u64).to_be_bytes()
+            ]
+            .concat()
         );
-        let plain = ChaCha20Poly1305::new_from_slice(&k)
-            .ok()?
-            .decrypt(
-                &[0; 12].into(),
-                Payload {
-                    msg: ciphertext,
-                    aad: &aad,
-                },
-            )
-            .ok()?;
-        let (message, sig) = plain.split_at(text.len());
-        if message != text || !valid_signature(&v, sig, 3, binding) {
-            return None;
+        let binding = hash(header);
+        for (i, slot) in slots.chunks_exact(SLOT).enumerate() {
+            let enc = <Wing as Kem>::EncappedKey::from_bytes(&slot[..1120]).unwrap();
+            let unwrap = |seed, index| {
+                hpke::single_shot_open::<AesGcm256, HkdfSha256, Wing>(
+                    &OpModeR::Base,
+                    &wing(seed),
+                    &enc,
+                    &input("wrap", &[a, &[index]].concat()),
+                    &slot[1120..],
+                    a,
+                )
+            };
+            assert!(unwrap(seeds[i], 1 - i as u8).is_err());
+            assert!(unwrap(10, i as u8).is_err());
+            let key = unwrap(seeds[i], i as u8).unwrap();
+            let n = text.len() + if flags == 1 { 5431 } else { 0 };
+            assert!(unseal(&blob[..blob.len() - 1], &key, &binding, n).is_none());
+            let plain = unseal(blob, &key, &binding, n).unwrap();
+            let (original, trailer) = plain.split_at(text.len());
+            assert_eq!(original, text);
+            if flags == 1 {
+                assert!(valid_signature(&v, trailer, 1, binding));
+            } else {
+                assert!(trailer.is_empty());
+            }
         }
-        pending.take()?;
-        Some(())
-    };
-    for seed in [18, 12] {
-        assert_eq!(open(&object, &mut Some(wing(seed))), None);
     }
-    let mut pending = Some(wing(25));
-    for pos in [5, 15, 47, 1214, 1215, object.len() - 1] {
-        object[pos] ^= 1;
-        assert_eq!(open(&object, &mut pending), None);
-        assert!(pending.is_some());
-        object[pos] ^= 1;
-    }
-    assert_eq!(open(&object, &mut pending), Some(()));
-    assert_eq!(open(&object, &mut pending), None);
 }
 
-// One sender, one recipient and a serialized allocator within one request window.
-// The first committed result survives retries, including a stockout followed by refill.
-#[test]
-fn take_retry_and_stockout() {
-    use std::collections::HashMap;
-    let v = fixtures();
-    let bob = bob_at_creation(&v);
-    let alice = bytes(&v["identity"]);
-    let epoch = bytes(&v["heads"][0]);
-    let prekey = bytes(&v["prekey"]);
-    let now = ISSUED + 60;
-    let handle = prekey_handle(&prekey, bob, now, WEEK).unwrap();
-    let mut results = HashMap::new();
-    let mut take = |request: &[u8], stock: &mut Option<[u8; 32]>| {
-        let b = authenticated(request, 3510, "take", &signing(4)).ok_or("signature")?;
-        let t = u64::from_be_bytes(b[160..168].try_into().unwrap());
-        if b[..32] != alice
-            || b[32..64] != epoch
-            || b[64..96] != bob.0
-            || b[96..128] != bob.1
-            || now.abs_diff(t) > 60
+// Only call after MLS authentication. The application gets the group, epoch and
+// sender from the verified event, never from the storage service.
+#[derive(Clone, Copy)]
+struct Context {
+    group: [u8; 32],
+    epoch: u64,
+    sender: [u8; 32],
+}
+
+fn context(v: &Value) -> Context {
+    let alice: [u8; 32] = bytes(&v["identity"]).try_into().unwrap();
+    let mut admins = [alice, bob_at_creation(v).0];
+    admins.sort();
+    let policy = [&[1, 0][..], &[22; 32], &[2], &admins[0], &admins[1]].concat();
+    Context {
+        group: hash(&input("mls-group", &policy)),
+        epoch: 7,
+        sender: alice,
+    }
+}
+
+impl Context {
+    fn binding(&self, prefix: &[u8]) -> [u8; 32] {
+        hash(&input(
+            "attachment",
+            &[
+                self.group.as_slice(),
+                &self.epoch.to_be_bytes(),
+                &self.sender,
+                prefix,
+            ]
+            .concat(),
+        ))
+    }
+
+    fn open(&self, d: &[u8], blob: &[u8], now: u64) -> Option<Vec<u8>> {
+        if d.len() != 114 || d[..2] != [VERSION, 4] {
+            return None;
+        }
+        let len = u64::from_be_bytes(d[34..42].try_into().ok()?);
+        let created = u64::from_be_bytes(d[42..50].try_into().ok()?);
+        if len > 1 << 36
+            || created > now.checked_add(300)?
+            || now >= created.checked_add(30 * DAY)?
         {
-            return Err("context");
+            return None;
         }
-        let id: [u8; 32] = b[128..160].try_into().unwrap();
-        let prefix = hash(&request[..request.len() - SIG]);
-        let (prior, result) = results.entry(id).or_insert_with(|| (prefix, stock.take()));
-        if *prior != prefix {
-            return Err("conflict");
+        let binding = self.binding(&d[..50]);
+        if hash(blob) != d[82..] {
+            return None;
         }
-        Ok(*result)
-    };
-    let original = bytes(&v["take"]);
-    let request = |id: u8, time: u64| {
-        let mut p = original[..original.len() - SIG].to_vec();
-        p[161..193].fill(id);
-        p[193..].copy_from_slice(&time.to_be_bytes());
-        let sk = SigningKey::<MlDsa65>::from_seed(&[4; 32].into());
-        let sig: Signature<MlDsa65> = sk.sign(&input("take", &p));
-        p.extend_from_slice(&sig.encode());
-        p
-    };
-    let mut stock = None;
-    let before_refill = request(27, now);
-    assert_eq!(take(&before_refill, &mut stock), Ok(None));
-    stock = Some(handle);
-    assert_eq!(take(&before_refill, &mut stock), Ok(None));
-    assert_eq!(take(&request(27, now - 1), &mut stock), Err("conflict"));
-    assert_eq!(take(&request(28, now + 61), &mut stock), Err("context"));
-    assert_eq!(take(&request(29, now - 61), &mut stock), Err("context"));
-    assert_eq!(take(&original, &mut stock), Ok(Some(handle)));
-    assert_eq!(stock, None);
-    assert_eq!(take(&request(26, now), &mut stock), Ok(Some(handle)));
-    assert_eq!(take(&request(30, now - 60), &mut stock), Ok(None));
+        unseal(blob, &d[50..82], &binding, len.try_into().ok()?)
+    }
+}
+
+#[test]
+fn attachment_binds_authenticated_mls_context() {
+    let v = fixtures();
+    let ctx = context(&v);
+    let d = bytes(&v["attachment"]);
+    let blob = bytes(&v["blob"]);
+    let text = v["message"].as_str().unwrap().as_bytes();
+    assert_eq!(d[2..34], [23; 32]);
+    assert_eq!(ctx.open(&d, &blob, CREATED + 29 * DAY).unwrap(), text);
+    for wrong in [
+        Context {
+            group: [0; 32],
+            ..ctx
+        },
+        Context { epoch: 8, ..ctx },
+        Context {
+            sender: [0; 32],
+            ..ctx
+        },
+    ] {
+        assert!(wrong.open(&d, &blob, CREATED).is_none());
+    }
+    for i in [0, 1, 2, 41, 49, 50, 82, 113] {
+        let mut bad = d.clone();
+        bad[i] ^= 1;
+        assert!(ctx.open(&bad, &blob, CREATED).is_none());
+    }
+    assert!(ctx.open(&d[..113], &blob, CREATED).is_none());
+    assert!(ctx.open(&d, &blob, CREATED - 301).is_none());
+    assert!(ctx.open(&d, &blob, CREATED + 30 * DAY).is_none());
+    let mut tampered = blob.clone();
+    tampered[0] ^= 1;
+    assert!(ctx.open(&d, &tampered, CREATED).is_none());
+    let mut forged = d.clone();
+    forged[82..].copy_from_slice(&hash(&tampered));
+    assert!(ctx.open(&forged, &tampered, CREATED).is_none());
+}
+
+#[test]
+fn file_chunk_boundaries_match_cryptokit() {
+    let v = fixtures();
+    let ctx = context(&v);
+    for (i, size) in [0, CHUNK - 1, CHUNK, CHUNK + 1].into_iter().enumerate() {
+        let d = bytes(&v["boundaries"][i]);
+        assert_eq!(d[2..34], [24 + i as u8; 32]);
+        assert_eq!(d[34..42], (size as u64).to_be_bytes());
+        let binding = ctx.binding(&d[..50]);
+        let cipher = ChaCha20Poly1305::new_from_slice(&d[50..82]).unwrap();
+        let mut blob = Vec::new();
+        let text = vec![0xA5; size];
+        let count = size.div_ceil(CHUNK).max(1);
+        for j in 0..count {
+            let (nonce, aad) = chunk_context(&binding, j, j + 1 == count);
+            let part = &text[j * CHUNK..size.min((j + 1) * CHUNK)];
+            blob.extend(
+                cipher
+                    .encrypt(
+                        &nonce.into(),
+                        Payload {
+                            msg: part,
+                            aad: &aad,
+                        },
+                    )
+                    .unwrap(),
+            );
+        }
+        assert_eq!(hash(&blob), d[82..]);
+        assert_eq!(ctx.open(&d, &blob, CREATED).unwrap(), text);
+        assert!(unseal(&blob[1..], &d[50..82], &binding, size).is_none());
+        if count > 1 {
+            blob.rotate_left(CHUNK + 16);
+            assert!(unseal(&blob, &d[50..82], &binding, size).is_none());
+        }
+    }
 }
