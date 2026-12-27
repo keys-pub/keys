@@ -6,12 +6,23 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
+| [Cryptographic migration](transitions.md) | Two release custodians can stop an affected profile without SHA-384. Only the identity owners authorize a planned move. | Expired status pauses new use. Loss of trust before a move requires independent verification. |
 | [ML-DSA-44 and SHA-384](history.md) | Keys and the selected MLS suite share a signature scheme and hash function. | NIST signature category 2. A public key takes 1,312 bytes and a signature takes 2,420 bytes. |
-| [63-character IDs](#compact-ids-and-full-fingerprints) | Use the first 32 bytes of SHA-384 for identity and signing key lookups. | Comparing the ID alone gives less assurance than comparing the full fingerprint. Save the complete 48-byte root hash. |
+| [Full IDs](history.md#1-identity-and-authority) | One 48-byte SHA-384 value per identity or signing key. | Each ID takes 88 Bech32m characters. Compare the entire ID. |
 | [One HPKE suite for MLS and Archive](messages.md#suite) | X-Wing, HKDF-SHA384 and ChaCha20-Poly1305. The same AEAD also encrypts file chunks. | Keep archive keys separate from MLS. Each archive recipient adds 1,168 bytes. |
 | [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
 | [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
 | [MLS attachments](messages.md#mls-attachments) | One encrypted file serves the current roster. MLS carries its key and digest. Recipients can download later. | Requires a conversation and temporary encrypted storage. A retained file key can expose the file. |
+
+## If a primitive becomes untrustworthy
+
+The priority is to retain a way to **stop unsafe use** even if the affected cryptography can no longer authenticate a replacement. A version number identifies the rules. It cannot tell Alice when those rules have stopped being safe.
+
+- [While both profiles are trusted](transitions.md#planned-move-while-both-profiles-are-trustworthy), create fresh keys. Have both identities approve the exact move, verify both public histories and confirm the new pin. The old identity closes permanently.
+- [After trust is lost](transitions.md#emergency-after-trust-is-lost), stop the affected profile. A contact who missed the safe window verifies a fresh identity independently. Rebuild MLS groups and reassess old files. New keys cannot repair already exposed data.
+- [The stop instruction](transitions.md#independent-status-record) uses two of three separate, pinned release keys and pure signatures on fixed bytes. Its verification needs no SHA-384. Cached authorization lasts at most seven days. A client without fresh status pauses new trust decisions, signing and encryption. Offline recovery of existing files has separate rules.
+
+An independently authenticated software update is required to install a new profile. Status signers cannot assign a new identity to a contact. There is no automatic algorithm negotiation. **No production successor is defined yet.**
 
 ## Conversations
 
@@ -37,35 +48,26 @@ Use the signature and hash choices from [MLS suite `0x0020`](groups.md#cryptogra
 
 **Hash tradeoff.** Use all 48 bytes of SHA-384 for history links, working epochs, witness commitments, MLS hashes, file digests and archive bindings. [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384 and 128 for SHA-256. A longer hash cannot compensate for a lower signature category. It adds 16 bytes per full digest and can increase file hashing time.
 
-### Compact IDs and full fingerprints
+### Full identifiers
 
-Use the first 32 bytes of the domain-separated SHA-384 digest for the [identity and signing key IDs](history.md#1-identity-and-authority). Each becomes 63 characters in Bech32m, down from 88. Compute the checksum after selecting the bytes. This saves space without adding a hash algorithm. Computing SHA-384 still costs the same.
-
-| What is compared | Full SHA-384 | 32-byte ID |
-| --- | ---: | ---: |
-| Collision resistance for any pair of inputs | 192 bits | 128 bits |
-| Second-preimage resistance for a fixed input | 384 bits | 256 bits |
-
-These are [expected classical hash strengths](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-107r1.pdf#page=12). They do not describe post-quantum security or the strength of an entire identity. The short ID limits assurance at first contact if it is the only value checked. Saving a full pin protects subsequent use but cannot strengthen that initial comparison retroactively. For higher assurance compare the full fingerprint independently. It fits in 64 case-sensitive Base64url characters. Bech32m checks for transcription errors and provides no authentication.
-
-**What stays pinned.** The signed creation frame uses the full hash of the initial administrator descriptor as its first predecessor. This fills an existing 48-byte field. All later heads and account proofs commit to that root. Keep the complete root and descriptor on file. Reject a different root under the same ID. Group permissions and invitation rosters use full root hashes. Signing key IDs only select candidates for verification with complete public keys.
+Use all 48 bytes of each domain-separated SHA-384 digest for [identity and signing key IDs](history.md#1-identity-and-authority). Each ID fits in 88 [Bech32m characters](https://bips.dev/350/). The checksum helps detect copying errors. It supplies no authentication. Pin the actual public descriptor alongside the ID and history. A matching ID cannot settle a conflict between different descriptors.
 
 ### Encoded sizes
 
-| Encoded object | ML-DSA-65 and SHA-256 | ML-DSA-44 and full SHA-384 IDs | Protocol 1 with compact IDs |
-| --- | ---: | ---: | ---: |
-| Signing public key | 1,952 B | 1,312 B | 1,312 B |
-| Raw signature | 3,309 B | 2,420 B | 2,420 B |
-| Identity in Bech32m | 63 characters | 88 characters | 63 characters |
-| Creation frame with two approvals | 9,861 B | 7,475 B | 7,459 B |
-| Recovery frame with two approvals | 15,717 B | 11,411 B | 11,395 B |
-| Standalone signature record | 5,431 B | 3,982 B | 3,950 B |
-| Keys credential inside MLS | 3,438 B | 2,613 B | 2,581 B |
-| Attachment descriptor | 114 B | 130 B | 130 B |
-| One witness request and response, 1 ID | 3,483 B | 2,658 B | 2,626 B |
-| One witness request and response, 256 IDs | 21,843 B | 29,178 B | 25,066 B |
+| Encoded object | Earlier ML-DSA-65 and SHA-256 draft | Protocol 1 |
+| --- | ---: | ---: |
+| Signing public key | 1,952 B | 1,312 B |
+| Raw signature | 3,309 B | 2,420 B |
+| Identity in Bech32m | 63 characters | 88 characters |
+| Creation frame with two approvals | 9,861 B | 7,475 B |
+| Recovery frame with two approvals | 15,717 B | 11,411 B |
+| Standalone signature record | 5,431 B | 3,982 B |
+| Keys credential inside MLS | 3,438 B | 2,613 B |
+| Attachment descriptor | 114 B | 130 B |
+| One witness request and response, 1 ID | 3,483 B | 2,658 B |
+| One witness request and response, 256 IDs | 21,843 B | 29,178 B |
 
-The first two designs are unpublished alternatives. Protocol 1 has no compatibility reader. Shorter IDs save 16 bytes per requested identity plus 16 bytes per signed [witness response](witnesses.md#one-request-for-one-or-more-identities) compared with full SHA-384 IDs. Each response keeps the full head per identity, so total request and response bytes exceed the SHA-256 design at 55 identities. Figures exclude HTTP and history downloads. File keys, HPKE recipient slots and file chunk tags keep their existing sizes.
+The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-for-one-or-more-identities) carries two hashes per additional identity. Above 26 identities, longer hashes outweigh the smaller signature. Figures exclude transport, profile status and history downloads. File keys, HPKE recipient slots and chunk tags keep their existing sizes.
 
 **Scope.** Preserve SHAKE inside ML-DSA, SHA-3 and SHAKE inside the hybrid KEM, and standard MLS processing. Random message IDs and file keys stay 32 bytes. The [MLS client](groups.md#cryptographic-profile) still has standards obligations outside the selected suite. The hybrid HPKE and MLS suites **remain drafts**. Review their [shared parameters](messages.md#suite) before release. The [Swift fixtures](conformance/README.md) use OpenSSL for ML-DSA-44 and CryptoKit for hashing and encryption. Production cryptography stays in Rust.
 
@@ -78,7 +80,7 @@ The first two designs are unpublished alternatives. Protocol 1 has no compatibil
 
 ## What the review changed
 
-**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Every native Keys signed record instead starts with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. A history reader checks the initial public descriptor against the ID and the full root hash. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
+**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Native identity, witness, content and credential records start with a fixed-width identity or signer ID and signed version. The separate release status record selects fixed signer slots without hashing. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. A history reader checks the initial public descriptor against the full ID and any saved descriptor. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
 
 **History and public claims.** Enforce typed transitions, single active claim, explicit withdrawal and permanent retirement. Link the authenticated prefix, which stays stable across randomized signatures, and verify all approvals separately. Publish a short commitment to the exact claim at the account. This avoids posting thousands of bytes of signatures and repeating identity fields in a second signed format.
 
@@ -90,6 +92,6 @@ The first two designs are unpublished alternatives. Protocol 1 has no compatibil
 
 ## Release gates
 
-Require independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, KeyPackage exhaustion, attachment expiry, crash recovery and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
+Require [a rehearsed migration and emergency stop](transitions.md#required-rehearsal-before-release), independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, KeyPackage exhaustion, attachment expiry, crash recovery and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
 
 The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.

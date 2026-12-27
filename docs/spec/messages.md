@@ -4,6 +4,8 @@
 
 **Export an archive** creates an independently decryptable object for selected keys, including verified local-only contacts. It can travel outside Keys and be reopened. Never create a durable copy as part of a send or fall back to export on delivery failure. Standalone signatures remain available for text and files.
 
+[Profile status](transitions.md#existing-files-and-signatures) governs both formats and standalone signatures. Recheck immediately before releasing a result. A profile change cancels pending sends. Saved ciphertext and signatures retain their original profile forever.
+
 ## Suite
 
 Keys Protocol 1 fixes **one HPKE suite** for [MLS](groups.md#cryptographic-profile) and Archive. Use the three HPKE columns of [MLS PQ draft 09, Table 2, row `0x0020`](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#table-2). The MLS code identifies a larger suite that also specifies its hash and signature scheme. Never serialize that code as an HPKE algorithm ID or add a suite selector to a file.
@@ -22,15 +24,15 @@ Require ML-KEM encapsulation key validation and strict X25519 public input check
 
 ## Signed content
 
-Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. An epoch is the head hash of the create, rotate or recovery frame installing the working keys. K is the 32-byte content signing key ID. I is the 32-byte permanent identity ID.
+Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. An epoch is the head hash of the create, rotate or recovery frame installing the working keys. K is the 48-byte content signing key ID. I is the 48-byte permanent identity ID.
 
 ```
-P = K[32] || 01 || signingPublicKey[1312] || I[32] || epoch[48] ||
+P = K[48] || 01 || signingPublicKey[1312] || I[48] || epoch[48] ||
     mode[1] || binding[48] || u64(len(M)) || H(M)
 S = P || ML-DSA-44.Sign(contentSecret, D("content") || P)
 ```
 
-S is exactly **3,950 bytes**. Only the following contexts are valid.
+S is exactly **3,982 bytes**. Only the following contexts are valid.
 
 | Context | Object | Mode | Binding |
 | --- | --- | --- | --- |
@@ -38,7 +40,7 @@ S is exactly **3,950 bytes**. Only the following contexts are valid.
 | Attached | `M` followed by `S` | `00` | 48 zero bytes |
 | Signed archive, inside encryption | `M` followed by `S` | `01` | `H(header)` |
 
-For an attached object, split off the final 3,950 bytes after bounding the stream. Check the fixed ID, version, public key and trailer. Recompute K from the embedded public key. If a signing key is pinned, compare every byte of that key. Verify the received prefix under the content domain **before** reading I, epoch, mode, binding, length or digest. Hashing opaque input while streaming is allowed. Require exact context, length and digest over the same immutable bytes. Release no content before all checks are complete.
+For an attached object, split off the final 3,982 bytes after bounding the stream. Check the fixed ID, version, public key and trailer. Recompute K from the embedded public key. If a signing key is pinned, compare every byte of that key. Verify the received prefix under the content domain **before** reading I, epoch, mode, binding, length or digest. Hashing opaque input while streaming is allowed. Require exact context, length and digest over the same immutable bytes. Release no content before all checks are complete.
 
 Match I to the expected identity. Require an authenticated 48-byte epoch from the pinned history authorizing exactly the signing key before attributing the result to I. A standalone valid signature without history establishes the signing key only. A superseded key might have signed after losing authority. Report historical authorization separately from a current identity. Absent a trusted timestamp, do not infer signing time. Never trigger unsolicited contact or proof requests on file open.
 
@@ -50,11 +52,11 @@ This is a Keys application format. The [MLS attachments proposal](https://datatr
 
 ### Descriptor and object
 
-Use [Keys binary conventions](history.md#1-identity-and-authority). Let G be the 48-byte MLS group ID, e the sending MLS epoch and `rootHash` the full 48-byte commitment of the identity authorized for the authenticated sending leaf in that epoch. Use the original MLS context when receiving, including during catch-up. L counts the original plaintext bytes. Use a random 32-byte message ID and fresh random 32-byte content key C per attachment. The creation time is unsigned Unix time in seconds.
+Use [Keys binary conventions](history.md#1-identity-and-authority). Let G be the 48-byte MLS group ID, e the sending MLS epoch and I the full 48-byte identity ID authorized for the authenticated sending leaf in that epoch. Use the original MLS context when receiving, including during catch-up. L counts the original plaintext bytes. Use a random 32-byte message ID and fresh random 32-byte content key C per attachment. The creation time is unsigned Unix time in seconds.
 
 ```
 prefix     = 01 || 04 || messageID[32] || u64(L) || u64(created)
-B          = H(D("attachment") || G || u64(e) || rootHash || prefix)
+B          = H(D("attachment") || G || u64(e) || I || prefix)
 blob       = chunks(C, B, file)
 descriptor = prefix || C[32] || H(blob)[48]
 ```
@@ -109,11 +111,11 @@ chunks(C, B, T) = chunk[0] || ... || chunk[last]
 
 Each ciphertext ends with its tag. Never reuse C to modify or resume encryption. A retry may copy unchanged ciphertext. Never reuse a key between an attachment and an archive. Fresh encryption must always use fresh randomness.
 
-For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted payload length is `n + 16*q`. Check arithmetic and EOF. For attachments n is L. For signed Archive n includes the additional 3,950 bytes.
+For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted payload length is `n + 16*q`. Check arithmetic and EOF. For attachments n is L. For signed Archive n includes the additional 3,982 bytes.
 
 ## Opening an archive
 
-Opening is read-only and repeatable. After rotation, allow an explicitly retained historical archive private key for decryption only. The replacement key and identity recovery alone cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
+Opening is read-only and repeatable under a trusted profile. A stale status permits explicit historical recovery. After a stop use only the [reviewed recovery path](transitions.md#existing-files-and-signatures). After rotation, allow an explicitly retained historical archive private key for decryption only. The replacement key and identity recovery alone cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
 
 1. Inspect only fixed routing fields, bounded slots and ciphertext boundaries before authentication. Require exact magic, version, allowed flags, count and length bounds. Accept only `15 + 1168*count + n + 16*q` bytes. No trailing objects.
 2. Try every declared slot with one selected private key and require exactly one success. Use the fixed suite and `HPKE.OpenBase(enc, secret, info[i], A, ct)` with the received A and the slot's actual index. Require a 32-byte C. Never expose per-slot failures. HPKE Base alone gives no sender identity.

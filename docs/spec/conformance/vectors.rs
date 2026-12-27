@@ -16,17 +16,17 @@ use serde_json::Value;
 use sha2::{Digest, Sha384};
 
 mod chat;
+mod transition;
 
 type Public = VerifyingKey<MlDsa44>;
 type Roots = [Public; 3];
 const HASH_LEN: usize = 48;
 type HashBytes = [u8; HASH_LEN];
-const ID_LEN: usize = 32;
-type IdBytes = [u8; ID_LEN];
+const ID_LEN: usize = HASH_LEN;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct IdentityId(IdBytes);
+struct IdentityId(HashBytes);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SignerId(IdBytes);
+struct SignerId(HashBytes);
 const SIG: usize = 2420;
 const PUBLIC_KEY: usize = 1312;
 const SIGNED_HEADER: usize = ID_LEN + 1;
@@ -46,7 +46,12 @@ fn fixtures() -> Value {
 fn bytes(field: &Value) -> Vec<u8> {
     STANDARD.decode(field.as_str().unwrap()).unwrap()
 }
+// The emergency rehearsal disables the application hash on its test thread.
+thread_local! {
+    static HASH_UNAVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 fn hash(data: &[u8]) -> HashBytes {
+    assert!(!HASH_UNAVAILABLE.get(), "application hash unavailable");
     Sha384::digest(data).into()
 }
 fn input(role: &str, p: &[u8]) -> Vec<u8> {
@@ -69,24 +74,18 @@ fn root_hash(keys: &Roots) -> HashBytes {
         &[&[VERSION][..], &descriptor(keys)].concat(),
     ))
 }
-fn left32(digest: &HashBytes) -> IdBytes {
-    digest[..ID_LEN].try_into().unwrap()
-}
-fn identity_id(root: &HashBytes) -> IdentityId {
-    IdentityId(left32(root))
-}
 fn signer_id(key: &Public) -> SignerId {
-    SignerId(left32(&hash(&input("signer", &key.encode()))))
+    SignerId(hash(&input("signer", &key.encode())))
 }
-fn display_id(hrp: &str, id: &IdBytes) -> String {
+fn display_id(hrp: &str, id: &HashBytes) -> String {
     bech32::encode::<Bech32m>(Hrp::parse(hrp).unwrap(), id).unwrap()
 }
-fn parse_id(expected_hrp: &str, text: &str) -> Option<IdBytes> {
-    if text.len() != 63 {
+fn parse_id(expected_hrp: &str, text: &str) -> Option<HashBytes> {
+    if text.len() != 88 {
         return None;
     }
     let (_, raw) = bech32::decode(text).ok()?;
-    let id: IdBytes = raw.try_into().ok()?;
+    let id: HashBytes = raw.try_into().ok()?;
     // Exact re-encoding checks the role, case, checksum variant and padding.
     (display_id(expected_hrp, &id) == text).then_some(id)
 }
@@ -110,6 +109,19 @@ fn verify(key: &Public, role: &str, p: &[u8], raw: &[u8]) -> bool {
     Signature::<MlDsa44>::try_from(raw).is_ok_and(|sig| key.verify(&input(role, p), &sig).is_ok())
 }
 
+// Slot selection and pure signatures are independent of the application hash.
+fn verify_pair(keys: &Roots, mask: u8, role: &str, prefix: &[u8], signatures: &[u8]) -> bool {
+    let (lo, hi) = match mask {
+        3 => (0, 1),
+        5 => (0, 2),
+        6 => (1, 2),
+        _ => return false,
+    };
+    signatures.len() == 2 * SIG
+        && verify(&keys[lo], role, prefix, &signatures[..SIG])
+        && verify(&keys[hi], role, prefix, &signatures[SIG..])
+}
+
 // The callback must never see the body on a failed check.
 fn receive<T>(
     frame: &[u8],
@@ -123,16 +135,8 @@ fn receive<T>(
     {
         return None;
     }
-    let (i, j) = match frame[SIGNED_HEADER] {
-        3 => (0, 1),
-        5 => (0, 2),
-        6 => (1, 2),
-        _ => return None,
-    };
     let (p, signatures) = frame.split_at(frame.len() - 2 * SIG);
-    if !verify(&keys[i], "history", p, &signatures[..SIG])
-        || !verify(&keys[j], "history", p, &signatures[SIG..])
-    {
+    if !verify_pair(keys, frame[SIGNED_HEADER], "history", p, signatures) {
         return None;
     }
     Some(decode(&p[HISTORY_HEADER..]))
@@ -143,10 +147,10 @@ fn creation_matches(
     frame: &[u8],
     wanted: &IdentityId,
     keys: &Roots,
-    pin: Option<&HashBytes>,
+    pinned_descriptor: Option<&[u8]>,
 ) -> bool {
     let root = root_hash(keys);
-    if identity_id(&root) != *wanted || pin.is_some_and(|saved| *saved != root) {
+    if root != wanted.0 || pinned_descriptor.is_some_and(|saved| saved != descriptor(keys)) {
         return false;
     }
     receive(frame, wanted, keys, |body| {
@@ -162,8 +166,7 @@ fn verify_history_and_recovery() {
     let v = fixtures();
     let mut keys = roots(1);
     let root = root_hash(&keys);
-    let id = identity_id(&root);
-    assert_eq!(bytes(&v["rootHash"]), root);
+    let id = IdentityId(root);
     assert_eq!(bytes(&v["identity"]), id.0);
     assert_eq!(descriptor(&keys).len(), 3936);
     assert_eq!(working(4).len(), 2528);
@@ -179,7 +182,7 @@ fn verify_history_and_recovery() {
         (4, vec![]),
     ];
     assert_eq!(v["history"].as_array().unwrap().len(), events.len());
-    let sizes = [7459, 4942, 4939, 4952, 11395, 7459, 4931];
+    let sizes = [7475, 4958, 4955, 4968, 11411, 7475, 4947];
     let mut prev = root;
     for (i, (op, arg)) in events.into_iter().enumerate() {
         let f = bytes(&v["history"][i]);
@@ -203,36 +206,29 @@ fn verify_history_and_recovery() {
 }
 
 #[test]
-fn compact_ids_are_typed_and_canonical() {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+fn full_ids_are_typed_and_canonical() {
     let v = fixtures();
-    let root = root_hash(&roots(1));
-    let fingerprint = URL_SAFE_NO_PAD.encode(root);
-    assert_eq!(
-        fingerprint,
-        "Q5vAOUW9umUXFJogWw1_gtu0FLswaJ1kO7TYs54R9hJANjKUHgOsV2lR716l1pFL"
-    );
-    let id = identity_id(&root);
+    let id = IdentityId(root_hash(&roots(1)));
     let signer = signer_id(&signing(4));
     assert_eq!(bytes(&v["signerID"]), signer.0);
-    let identity_text = "keys1gwduqw29hkax29c5ngs9krtlstdmg99mxp5f6epmknvt88s37cfqzklf6j";
-    let signer_text = "ksig15uvdufafyze4s6yd8exawks75e48atkhtep65xh7g9262yrzdf4qk03lwr";
+    let identity_text =
+        "keys1gwduqw29hkax29c5ngs9krtlstdmg99mxp5f6epmknvt88s37cfyqd3jjs0q8tzhd9g77h4966g5k4yh3xw";
+    let signer_text =
+        "ksig15uvdufafyze4s6yd8exawks75e48atkhtep65xh7g9262yrzdf4d3j7vaw38zv8yjtxu6pkrvrf72q9n0nf";
     assert_eq!(parse_identity(identity_text), Some(id));
     assert_eq!(parse_signer(signer_text), Some(signer));
     assert_eq!(parse_signer(identity_text), None);
     assert_eq!(parse_identity(signer_text), None);
     let hrp = Hrp::parse("keys").unwrap();
     let legacy_checksum = bech32::encode::<bech32::Bech32>(hrp, &id.0).unwrap();
-    let full = bech32::encode::<Bech32m>(hrp, &root).unwrap();
+    let shortened = bech32::encode::<Bech32m>(hrp, &id.0[..32]).unwrap();
     for invalid in [
-        &identity_text[..62],
-        &fingerprint,
+        &identity_text[..87],
         &identity_text.to_uppercase(),
         &legacy_checksum,
-        &full,
-        &full[..63],
-        // Correct Bech32m checksum over a payload with nonzero padding.
-        "keys1gwduqw29hkax29c5ngs9krtlstdmg99mxp5f6epmknvt88s37cfplqtu8q",
+        &shortened,
+        // Valid Bech32m checksum over nonzero padding.
+        "keys1gwduqw29hkax29c5ngs9krtlstdmg99mxp5f6epmknvt88s37cfyqd3jjs0q8tzhd9g77h4966g5hgjrymu",
     ] {
         assert_eq!(parse_identity(invalid), None);
     }
@@ -243,16 +239,16 @@ fn proof_retains_the_full_claim_head() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let v = fixtures();
     let keys = roots(1);
-    let id = identity_id(&root_hash(&keys));
+    let id = IdentityId(root_hash(&keys));
     let display = display_id("keys", &id.0);
     let head = bytes(&v["heads"][1]);
     let commitment = URL_SAFE_NO_PAD.encode(&head);
     assert_eq!(
         commitment,
-        "63CMFN2x_Fgf9xYpua8wCY-5nZf_sXOcYr5PnVtFrCP7-xXSoczx2Wz-nHzm1NyE"
+        "yKbL2fHzoV40bSo1bIcSSl-5Y56ENbNfKDSb-rxs31XB4m1KXxdD4F370KX_MTST"
     );
     let proof = format!("keys.pub/1 {display} {commitment}");
-    assert_eq!(proof.len(), 139);
+    assert_eq!(proof.len(), 164);
 
     // A matching prefix is insufficient, even with an otherwise valid frame.
     let mut other = id;
@@ -260,10 +256,11 @@ fn proof_retains_the_full_claim_head() {
     assert!(receive(&bytes(&v["history"][0]), &other, &keys, |_| ()).is_none());
 }
 
-fn sign_with_original_admins(prefix: &[u8], slots: [usize; 2]) -> Vec<u8> {
-    let mut admins = [1, 2, 3].map(|n| SigningKey::<MlDsa44>::from_seed(&[n; 32].into()));
+fn sign_pair(start: u8, role: &str, prefix: &[u8], slots: [usize; 2]) -> Vec<u8> {
+    let mut admins =
+        [start, start + 1, start + 2].map(|n| SigningKey::<MlDsa44>::from_seed(&[n; 32].into()));
     admins.sort_by_key(|k| k.verifying_key().encode());
-    let msg = input("history", prefix);
+    let msg = input(role, prefix);
     let mut frame = prefix.to_vec();
     for slot in slots {
         // Deterministic signing for test data only.
@@ -277,20 +274,20 @@ fn sign_with_original_admins(prefix: &[u8], slots: [usize; 2]) -> Vec<u8> {
 fn creation_requires_all_48_bytes_of_the_root() {
     let keys = roots(1);
     let root = root_hash(&keys);
-    let id = identity_id(&root);
+    let id = IdentityId(root);
     let create = bytes(&fixtures()["history"][0]);
-    assert!(creation_matches(&create, &id, &keys, Some(&root)));
-    // Simulate a mismatched saved pin without changing the lookup ID.
-    let mut wrong_pin = root;
-    wrong_pin[HASH_LEN - 1] ^= 1;
-    assert_eq!(identity_id(&wrong_pin), id);
-    assert!(!creation_matches(&create, &id, &keys, Some(&wrong_pin)));
+    let mut pinned = descriptor(&keys);
+    assert!(creation_matches(&create, &id, &keys, Some(&pinned)));
+    *pinned.last_mut().unwrap() ^= 1;
+    assert!(!creation_matches(&create, &id, &keys, Some(&pinned)));
 
+    let mut wrong_root = root;
+    wrong_root[HASH_LEN - 1] ^= 1;
     // Even two authentic approvals cannot substitute a different first predecessor.
-    for wrong_prev in [wrong_pin, [0; HASH_LEN]] {
+    for wrong_prev in [wrong_root, [0; HASH_LEN]] {
         let mut prefix = create[..create.len() - 2 * SIG].to_vec();
         prefix[HISTORY_HEADER + 8..HISTORY_HEADER + HISTORY_OP].copy_from_slice(&wrong_prev);
-        let signed = sign_with_original_admins(&prefix, [0, 1]);
+        let signed = sign_pair(1, "history", &prefix, [0, 1]);
         assert!(receive(&signed, &id, &keys, |_| ()).is_some());
         assert!(!creation_matches(&signed, &id, &keys, None));
     }
@@ -299,7 +296,7 @@ fn creation_requires_all_48_bytes_of_the_root() {
 #[test]
 fn any_two_current_admins_can_recover() {
     let keys = roots(1);
-    let id = identity_id(&root_hash(&keys));
+    let id = IdentityId(root_hash(&keys));
     let v = fixtures();
     let recovery = bytes(&v["history"][4]);
     let original_head = bytes(&v["heads"][4]);
@@ -308,7 +305,7 @@ fn any_two_current_admins_can_recover() {
         // Alternative proposals at the same checkpoint. Only one can be published.
         let mut prefix = recovery[..end].to_vec();
         prefix[SIGNED_HEADER] = mask;
-        let mut f = sign_with_original_admins(&prefix, [lo, hi]);
+        let mut f = sign_pair(1, "history", &prefix, [lo, hi]);
         assert_eq!(receive(&f, &id, &keys, |body| body[HISTORY_OP]), Some(7));
         // Re-signing the same prefix preserves its head. Changing the signer mask does not.
         let head = hash(&input("head", &f[..end]));
@@ -323,7 +320,7 @@ fn any_two_current_admins_can_recover() {
 fn reject_before_decoding() {
     let v = fixtures();
     let keys = roots(1);
-    let id = identity_id(&root_hash(&keys));
+    let id = IdentityId(root_hash(&keys));
     let frame = bytes(&v["history"][0]);
     let reject = |f: &[u8]| {
         assert_eq!(
@@ -396,8 +393,8 @@ fn witness_challenge_and_threshold() {
     let v = fixtures();
     let receipt = bytes(&v["witness"]);
     let key = signing(11);
-    assert_eq!(receipt.len(), 2559);
-    assert!(authenticated(&receipt, 2559, "content", &key).is_none());
+    assert_eq!(receipt.len(), 2575);
+    assert!(authenticated(&receipt, 2575, "content", &key).is_none());
     let votes_for = |challenge: [u8; 32], seq: u64, head: &[u8]| {
         let request = [
             &[VERSION][..],
@@ -406,7 +403,7 @@ fn witness_challenge_and_threshold() {
             &bytes(&v["identity"]),
         ]
         .concat();
-        assert_eq!(request.len(), 67);
+        assert_eq!(request.len(), 83);
         let expected = [seq.to_be_bytes().as_slice(), head].concat();
         witness_entries(&request, &receipt, &key) == Some(expected.as_slice())
     };
@@ -449,7 +446,7 @@ fn detached_signature() {
     let v = fixtures();
     let message = v["message"].as_str().unwrap().as_bytes();
     let signature = bytes(&v["detached"]);
-    assert_eq!(signature.len(), 3950);
+    assert_eq!(signature.len(), 3982);
     assert!(valid_signature(&v, message, &signature, 0, [0; HASH_LEN]));
     assert!(!valid_signature(&v, b"other", &signature, 0, [0; HASH_LEN]));
 }
@@ -457,7 +454,7 @@ fn detached_signature() {
 fn bob_at_creation(v: &Value) -> (HashBytes, HashBytes) {
     let keys = roots(14);
     let root = root_hash(&keys);
-    let bob = identity_id(&root);
+    let bob = IdentityId(root);
     let create = bytes(&v["bobCreate"]);
     receive(&create, &bob, &keys, |b| {
         assert_eq!(b[..8], 1u64.to_be_bytes());
@@ -622,7 +619,7 @@ fn archive_export() {
         ("emptyArchive", 0, &[18u8][..], &[][..]),
     ] {
         let object = bytes(&v[name]);
-        assert_eq!(object.len(), if flags == 1 { 6330 } else { 1199 });
+        assert_eq!(object.len(), if flags == 1 { 6362 } else { 1199 });
         assert_eq!(object[5..7], [flags, seeds.len() as u8]);
         let (a, rest) = object.split_at(15);
         for (i, seed) in seeds.iter().enumerate() {
@@ -686,7 +683,7 @@ struct Context {
 }
 
 fn context(v: &Value) -> Context {
-    let alice: HashBytes = bytes(&v["rootHash"]).try_into().unwrap();
+    let alice: HashBytes = bytes(&v["identity"]).try_into().unwrap();
     let mut admins = [alice, bob_at_creation(v).0];
     admins.sort();
     let policy = [&[1, 0][..], &[22; 32], &[2], &admins[0], &admins[1]].concat();
@@ -743,7 +740,6 @@ fn attachment_binds_authenticated_mls_context() {
     assert_eq!(ctx.open(&d, &blob, CREATED + 29 * DAY).unwrap(), text);
     let mut wrong_sender = ctx.sender;
     wrong_sender[HASH_LEN - 1] ^= 1;
-    assert_eq!(identity_id(&wrong_sender), identity_id(&ctx.sender));
     for wrong in [
         Context {
             group: [0; HASH_LEN],

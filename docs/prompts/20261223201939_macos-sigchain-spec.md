@@ -154,3 +154,11 @@ Could we truncate SHA-384 to 256 bits for identifiers so we can keep the shorter
 ## Delegated compact ID verification
 
 Monitor the latest compact identity and signing key ID changes on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish, including queued runners. Verify the final head. Fix any failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge or change settings. Report the final SHA and check results. This prompt is already logged.
+
+## Follow-up on full SHA-384 IDs and cryptographic migration
+
+Actually 88 characters is fine (vs 63).... just use 384... but also what is AI breaks down 384 more easily than we thought.. how would we deal with that... that is an important and maybe the most important part of this protocol is handling this type of thing
+
+## Delegated profile transition verification
+
+Monitor the latest full SHA-384 IDs and profile migration commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish. Stay through queued runners and retry any job cancelled before it starts. Fix any failures within scope without weakening checks, commit and push fixes and monitor the new head again. Do not merge or change settings. Report the verified final SHA and check results. This prompt is already logged.

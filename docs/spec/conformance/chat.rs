@@ -17,7 +17,7 @@ fn mls_leaf_authority_and_roster_policy() {
     let id = bytes(&v["identity"]);
     let epoch = bytes(&v["heads"][0]);
     let credential = bytes(&v["credential"]);
-    assert_eq!(credential.len(), 2581);
+    assert_eq!(credential.len(), 2613);
     let content = signing(4);
     let authorized = |record: &[u8], key: &[u8], era: &[u8]| {
         key.len() == PUBLIC_KEY
@@ -40,7 +40,7 @@ fn mls_leaf_authority_and_roster_policy() {
     assert!(authenticated(&reused, CREDENTIAL, "mls-leaf", &content).is_some());
     assert!(!authorized(&reused, &content.encode(), &epoch));
     let alice = root_hash(&roots(1));
-    assert_eq!(identity_id(&alice).0.as_slice(), id);
+    assert_eq!(alice.as_slice(), id);
     let bob = bob_at_creation(&v).0;
     let carol = [34; HASH_LEN];
     let members = [alice, bob, carol];
@@ -57,10 +57,9 @@ fn mls_leaf_authority_and_roster_policy() {
     assert!(can_remove(&members, alice, &[carol]));
     assert!(!can_remove(&members, carol, &[bob]));
     assert!(!can_remove(&members, alice, &[alice, bob]));
-    // A current member with the same compact ID cannot inherit Alice's authority.
+    // Compare the last byte of each administrator ID too.
     let mut other = alice;
     other[HASH_LEN - 1] ^= 1;
-    assert_eq!(identity_id(&other), identity_id(&alice));
     assert!(!can_remove(&[other, bob, carol], other, &[carol]));
 }
 
@@ -70,7 +69,7 @@ fn batch_binds_request_and_counts_quorum_per_identity() {
     let (bob, bob_head) = bob_at_creation(&v);
     let mut ordered = [
         (bytes(&v["identity"]), bytes(&v["heads"][0])),
-        (identity_id(&bob).0.to_vec(), bob_head.to_vec()),
+        (bob.to_vec(), bob_head.to_vec()),
     ];
     ordered.sort();
     let request = [
@@ -134,9 +133,9 @@ fn witness_receipts_require_exact_request_and_valid_entries() {
     };
     let mut entries = vec![0; ENTRY * 256];
     let full = receipt(&request, 256, &entries);
-    assert_eq!(request.len(), 8_227);
-    assert_eq!(full.len(), 16_839);
-    assert_eq!(7 * full.len(), 117_873);
+    assert_eq!(request.len(), 12_323);
+    assert_eq!(full.len(), 16_855);
+    assert_eq!(7 * full.len(), 117_985);
     assert_eq!(
         witness_entries(&request, &full, &key),
         Some(entries.as_slice())
@@ -182,7 +181,7 @@ fn group_commit_conflict_requires_roster_reconfirmation() {
 // Application policy over MLS-provider-verified events, not an MLS wire decoder.
 // The proposal reference commits to the signed Add, including its exact KeyPackage.
 mod expansion {
-    use super::{identity_id, HashBytes, HASH_LEN};
+    use super::{HashBytes, HASH_LEN};
     type Root = HashBytes;
     type ProposalRef = [u8; 48]; // SHA-384 for the proposed suite
     const ALICE: Root = [1; HASH_LEN];
@@ -225,10 +224,7 @@ mod expansion {
             || !parent.members.contains(&add.proposer)
             || !parent.members.contains(&commit.author)
             || add.proposer == commit.author
-            || parent
-                .members
-                .iter()
-                .any(|m| identity_id(m) == identity_id(&add.entrant))
+            || parent.members.contains(&add.entrant)
             || commit.reference != Some(add.reference)
             || commit.next_kind != GROUP
         {
@@ -327,21 +323,20 @@ mod expansion {
     }
 
     #[test]
-    fn expansion_checks_full_permissions_and_unique_ids() {
+    fn expansion_checks_the_entire_id() {
         let (direct, add, commit) = example();
         let mut other = BOB;
         other[HASH_LEN - 1] ^= 1;
-        assert_eq!(identity_id(&other), identity_id(&BOB));
         let unrecognized = Commit {
             author: other,
             ..commit
         };
         assert!(expand(&direct, add, unrecognized).is_none());
-        let duplicate = PendingAdd {
+        let distinct = PendingAdd {
             entrant: other,
             ..add
         };
-        assert!(expand(&direct, duplicate, commit).is_none());
+        assert!(expand(&direct, distinct, commit).is_some());
     }
 
     #[test]
