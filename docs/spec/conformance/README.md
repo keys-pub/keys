@@ -15,7 +15,7 @@ Use a Swift toolchain with the macOS 26 SDK or later. Put [OpenSSL 3.5 or later]
 ```sh
 cd docs/spec/conformance
 tmp=$(mktemp -d)
-cp Cargo.toml Cargo.lock vectors.rs history.rs chat.rs ordering.rs transition.rs "$tmp/"
+cp Cargo.toml Cargo.lock vectors.rs history.rs chat.rs ordering.rs reconnect.rs transition.rs "$tmp/"
 swift fixtures.swift > "$tmp/vectors.json" &&
   cargo test --locked --manifest-path "$tmp/Cargo.toml"
 ```
@@ -24,7 +24,7 @@ Signatures, encapsulations, file keys, attachment descriptors and ciphertexts va
 
 ## Inputs and expected results
 
-Each decimal seed means 32 repetitions of that byte. Use each as the raw seed for the listed role. All Keys digests use the full 48 bytes of SHA-384.
+Each decimal seed means 32 repetitions of that byte unless another length is given. Use each as the raw seed for the listed role. All Keys digests use the full 48 bytes of SHA-384.
 
 | Values | Role |
 | --- | --- |
@@ -35,6 +35,7 @@ Each decimal seed means 32 repetitions of that byte. Use each as the raw seed fo
 | 24–27 | Boundary example message IDs in increasing file size order |
 | 33 | Alice's ML-DSA-44 leaf signing seed |
 | 34, 35 | Carol's owner and the group invitation message ID |
+| 36, 37, 38 | Repeated bytes for the 48-byte example transcript hash, 32-byte exchange ID and 32-byte probe message ID |
 
 ### Single-owner contact
 
@@ -62,6 +63,8 @@ These examples use Alice's first working epoch, before the later rotation and re
 | `bobCreate` | 5,054 | Bob's creation frame signed by his owner key |
 | `credential` | 2,613 | Alice's content key authorizes a separate ML-DSA-44 leaf key inside an MLS BasicCredential. |
 | `invitation` | 361 | A type `05` [group invitation](../groups.md#content-and-limits) for Carol. In this example the lower founding ID invites her privately and names the higher ID as the expected GroupInfo signer. Either role assignment is allowed. |
+| `probe` | 123 | An empty [reconnect probe](../reconnect.md#peer-exchange) with the outer application prefix, group ID, exchange ID and part header. |
+| `repair` | 185 | The `0xF102` extension data for Bob to rejoin at Alice's invitation. The target is the direct group at epoch 7 with a simulated confirmed transcript hash. |
 | `detached` | 3,982 | Alice signs the exact text in standalone mode. |
 | `attachment`, `blob` | 130 and 29 | Payload and encrypted object for her message in the two-person conversation at epoch 7 |
 | `boundaries` | Four 130-byte descriptors | Each file contains `0xA5` repeated 0, 1,048,575, 1,048,576 or 1,048,577 times. Rust reproduces the ciphertext and checks its digest. |
@@ -86,9 +89,11 @@ The raw X-Wing test seeds above represent serialized private keys. A separate te
 
 The [chat tests](chat.rs) model policy after MLS provider verification. They cover role permissions, invitation consent, single-use packages, either founder proposing expansion, the exact Add reference, invalidation of old drafts and the join history boundary. A group that shrinks to two stays a group.
 
-The [ordering model](ordering.rs) exercises [concurrent changes](../groups.md#concurrent-group-changes) with simulated local arrival times. It checks administrator eligibility across all 255 nonempty subsets of eight administrators, a silent administrator, conflicting changes in different orders, duplicate input and suppression of losing Welcomes. It also demonstrates a split when two peers receive different candidates and checks that a known split stays frozen after comparison. The local timer cannot guarantee agreement.
+The [ordering model](ordering.rs) exercises [concurrent changes](../groups.md#concurrent-group-changes) without time input. It checks administrator eligibility across all 255 nonempty subsets of eight administrators, a silent administrator, conflicting changes in different orders, duplicate input and suppression of losing Welcomes.
 
-The fixtures do not implement MLS, a network or durable storage. Candidate validity and completeness are inputs. Testing selection alone cannot establish interoperability, agreement during a partition, peer delivery, crash safety or erasure.
+The [reconnection model](reconnect.rs) starts from locally established membership and provider-checked transitions. It distinguishes catch-up from a split. It tests two independent removals, a longer losing path, withheld additions, all six orders of three paths, ambiguous readmission, missing evidence and a same-group leaf repair. A returning member can join a fresh successor at a lower numeric epoch. A stale reply or a consumed package cannot install state. The Swift examples exercise the application bytes of the probe and the binding inside the KeyPackage signature.
+
+These checks assume a trusted common checkpoint, working credentials and verified MLS evidence. The fixtures contain no real MLS transcript, KeyPackage or Welcome. They do not implement a network, prove convergence or establish provider interoperability, crash safety or erasure. Run the [recovery release tests](../reconnect.md#limits-and-release-tests) with real providers.
 
 ## Additional release tests
 

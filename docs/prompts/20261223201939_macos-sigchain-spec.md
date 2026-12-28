@@ -186,3 +186,11 @@ Can we avoid group membership changes stalling if the selected administrator is 
 ## Delegated concurrent membership verification
 
 Monitor the concurrent MLS membership changes on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --json headRefOid,statusCheckRollup until all checks finish, including queued runners. Retry jobs canceled before they start. Fix failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge or change settings. Report the verified final SHA and each check result. This prompt is already logged.
+
+## Follow-up on automatic reconnection after partitions
+
+Can we handle network partitions and resolve conflicting membership changes automatically when peers reconnect? I don't like the idea of having to recreate the group, and the two second window seems arbitrary.
+
+## Delegated automatic reconnection verification
+
+Monitor the automatic MLS reconnection change on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --json headRefOid,statusCheckRollup until all checks finish, including queued runners. Retry jobs canceled before they start. Fix failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge or change settings. Report the verified final SHA and each check result. This delegated prompt is already logged.

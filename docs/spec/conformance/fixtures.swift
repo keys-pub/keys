@@ -138,6 +138,12 @@ var invitation = Data([1, 5]) + seed(35) + shortNumber(policy.count) + policy
 invitation += founders[1] + shortNumber(roster.count)
 for id in roster { invitation += id }
 
+// Keys extension_data on a replacement KeyPackage. The transcript hash is a stand-in.
+let target = number(7) + Data(repeating: 36, count: 48)
+let exchange = seed(37)
+let repair = Data([1]) + group + target + alice + exchange
+let probe = Data([1, 7]) + seed(38) + group + exchange + Data([1]) + number(0)
+
 func attachment(_ data: Data, id: UInt8) throws -> (Data, Data) {
     let prefix = Data([1, 4]) + seed(id) + number(data.count) + number(1_800_000_000)
     let binding = hash(domain("attachment") + group + number(7) + alice + prefix)
@@ -175,6 +181,7 @@ let examples: [String:Any] = try [
     "heads": chain.map { head($0).base64EncodedString() }, "bobCreate": bobCreate.base64EncodedString(),
     "credential": credential.base64EncodedString(),
     "invitation": invitation.base64EncodedString(),
+    "repair": repair.base64EncodedString(), "probe": probe.base64EncodedString(),
     "message": String(decoding: message, as: UTF8.self),
     "detached": signature(nil, 0).base64EncodedString(),
     "attachment": descriptorBytes.base64EncodedString(), "blob": blob.base64EncodedString(),

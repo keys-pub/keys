@@ -8,7 +8,9 @@ pub(super) fn can_commit(admins: &[Id], members: &[Id], author: Id) -> bool {
         && members.contains(&author)
 }
 
-const WINDOW_MS: u64 = 2_000;
+#[path = "reconnect.rs"]
+mod reconnect;
+
 const ALICE: Id = [1; HASH_LEN];
 const BOB: Id = [2; HASH_LEN];
 const CAROL: Id = [3; HASH_LEN];
@@ -35,6 +37,7 @@ enum Change {
     Remove(Id),
     Add(Id),
     Refresh,
+    Repair(Id),
 }
 use Change::*;
 
@@ -52,7 +55,7 @@ impl Candidate {
         let priority = match self.change {
             Remove(_) => 1,
             Add(_) => 2,
-            Refresh => 3,
+            Refresh | Repair(_) => 3,
         };
         (priority, self.author)
     }
@@ -85,13 +88,12 @@ enum Decision {
 }
 
 // One decision for one authenticated parent. Candidate generation and transport
-// cannot install anything. The caller supplies a monotonic local arrival time.
+// cannot install anything.
 struct Round<'a> {
     parent: Parent,
     admins: &'a [Id],
     members: &'a [Id],
     local: Id,
-    deadline: Option<u64>,
     candidates: Vec<Candidate>,
     suspended: bool,
     closed: bool,
@@ -104,16 +106,14 @@ impl<'a> Round<'a> {
             admins,
             members,
             local,
-            deadline: None,
             candidates: Vec::new(),
             suspended: false,
             closed: false,
         }
     }
 
-    // Only after authentication and proposal/shape checks. A single file import
-    // batch uses one arrival time. Late ciphertext alone cannot prove a fork.
-    fn observe(&mut self, at: u64, item: Candidate) {
+    // Only after provider checks. A delayed ciphertext alone cannot prove a fork.
+    fn observe(&mut self, item: Candidate) {
         if self.closed
             || self.suspended
             || self.parent != item.parent
@@ -125,33 +125,20 @@ impl<'a> Round<'a> {
             self.suspended = *previous != item;
             return;
         }
-        if self.deadline.is_none() {
-            let single = self
-                .admins
-                .iter()
-                .filter(|id| self.members.contains(id))
-                .count()
-                == 1;
-            self.deadline = at.checked_add(if single { 0 } else { WINDOW_MS });
-            if self.deadline.is_none() {
-                self.suspended = true;
-                return;
-            }
-        }
         self.candidates.push(item);
     }
 
-    // The deadline is a minimum. Include all checked candidates until the decision.
+    // Decide immediately once all evidence for this input batch is available.
     // Install represents the single durable transaction. No retry releases a
     // second Welcome. Real storage, erasure and verification are release gates.
-    fn finish(&mut self, now: u64, complete: bool) -> Decision {
+    fn finish(&mut self, complete: bool) -> Decision {
         if self.suspended {
             return Decision::Suspend;
         }
         if self.closed {
             return Decision::Closed;
         }
-        if !complete || self.deadline.is_none_or(|end| now < end) {
+        if !complete || self.candidates.is_empty() {
             return Decision::Pending;
         }
         let winner = *self.candidates.iter().min_by_key(|c| c.rank()).unwrap();
@@ -166,7 +153,8 @@ impl<'a> Round<'a> {
         }
         Decision::Install {
             winner: winner.author,
-            release_welcome: winner.author == self.local && matches!(winner.change, Add(_)),
+            release_welcome: winner.author == self.local
+                && matches!(winner.change, Add(_) | Repair(_)),
             unresolved_removal,
         }
     }
@@ -197,38 +185,34 @@ fn any_current_admin_may_act_while_the_others_are_offline() {
 
     // Alice remains in the parent but supplies no input or receipt.
     let mut r = Round::new(BASE, &ADMINS, &MEMBERS, BOB);
-    r.observe(20, ADD);
-    r.observe(900, ADD);
-    assert_eq!(r.finish(2019, true), Decision::Pending);
-    assert_eq!(r.finish(2020, false), Decision::Pending);
+    r.observe(ADD);
+    r.observe(ADD);
+    assert_eq!(r.finish(false), Decision::Pending);
     assert_eq!(
-        r.finish(2020, true),
+        r.finish(true),
         Decision::Install {
             winner: BOB,
             release_welcome: true,
             unresolved_removal: false,
         }
     );
-    assert_eq!(r.finish(2021, true), Decision::Closed);
+    assert_eq!(r.finish(true), Decision::Closed);
 
     // Same parent and epoch, but this time only Alice acts.
     let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    r.observe(0, REMOVE);
+    r.observe(REMOVE);
     assert!(matches!(
-        r.finish(WINDOW_MS, true),
+        r.finish(true),
         Decision::Install { winner: ALICE, .. }
     ));
     // Only one eligible administrator in the actual parent, as during creation.
     let mut initial = Round::new(Parent { epoch: 0, ..BASE }, &ADMINS, &[BOB], BOB);
-    initial.observe(
-        1,
-        Candidate {
-            parent: initial.parent,
-            ..ADD
-        },
-    );
+    initial.observe(Candidate {
+        parent: initial.parent,
+        ..ADD
+    });
     assert!(matches!(
-        initial.finish(1, true),
+        initial.finish(true),
         Decision::Install {
             release_welcome: true,
             ..
@@ -261,7 +245,7 @@ fn one_local_submission_per_parent_survives_a_retry() {
 }
 
 #[test]
-fn only_a_permitted_author_and_exact_parent_can_start_the_timer() {
+fn only_a_permitted_author_and_exact_parent_can_submit_a_change() {
     let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
     for parent in [
         Parent {
@@ -274,17 +258,14 @@ fn only_a_permitted_author_and_exact_parent_can_start_the_timer() {
             ..BASE
         },
     ] {
-        r.observe(0, Candidate { parent, ..ADD });
+        r.observe(Candidate { parent, ..ADD });
     }
-    r.observe(
-        0,
-        Candidate {
-            author: CAROL,
-            ..ADD
-        },
-    );
-    assert_eq!(r.deadline, None);
-    assert_eq!(r.finish(5_000, true), Decision::Pending);
+    r.observe(Candidate {
+        author: CAROL,
+        ..ADD
+    });
+    assert!(r.candidates.is_empty());
+    assert_eq!(r.finish(true), Decision::Pending);
 }
 
 #[test]
@@ -292,9 +273,9 @@ fn removal_beats_add_in_both_orders_and_withholds_the_losing_welcome() {
     for local in MEMBERS {
         for [a, b] in [[ADD, REMOVE], [REMOVE, ADD]] {
             let mut r = Round::new(BASE, &ADMINS, &MEMBERS, local);
-            r.observe(0, a);
-            r.observe(WINDOW_MS, b);
-            let result = r.finish(WINDOW_MS, true);
+            r.observe(a);
+            r.observe(b);
+            let result = r.finish(true);
             if local == CAROL {
                 assert_eq!(result, Decision::Removed);
             } else {
@@ -338,10 +319,10 @@ fn tie_break_uses_full_id_and_keeps_unresolved_removals_visible() {
     ] {
         let mut r = Round::new(BASE, &admins, &members, BOB);
         for item in batch {
-            r.observe(0, item);
+            r.observe(item);
         }
         assert_eq!(
-            r.finish(WINDOW_MS, true),
+            r.finish(true),
             Decision::Install {
                 winner: ALICE,
                 release_welcome: false,
@@ -350,16 +331,13 @@ fn tie_break_uses_full_id_and_keeps_unresolved_removals_visible() {
         );
     }
     let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    r.observe(
-        0,
-        Candidate {
-            author: ALICE,
-            ..refresh
-        },
-    );
-    r.observe(1, ADD);
+    r.observe(Candidate {
+        author: ALICE,
+        ..refresh
+    });
+    r.observe(ADD);
     assert_eq!(
-        r.finish(WINDOW_MS, true),
+        r.finish(true),
         Decision::Install {
             winner: BOB,
             release_welcome: false,
@@ -371,46 +349,47 @@ fn tie_break_uses_full_id_and_keeps_unresolved_removals_visible() {
 #[test]
 fn duplicate_is_harmless_but_distinct_commits_by_one_author_suspend() {
     let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    r.observe(0, ADD);
-    r.observe(1, ADD);
+    r.observe(ADD);
+    r.observe(ADD);
     assert_eq!(r.candidates.len(), 1);
-    r.observe(
-        2,
-        Candidate {
-            content: [9; HASH_LEN],
-            ..ADD
-        },
-    );
-    assert_eq!(r.finish(WINDOW_MS, true), Decision::Suspend);
+    r.observe(Candidate {
+        content: [9; HASH_LEN],
+        ..ADD
+    });
+    assert_eq!(r.finish(true), Decision::Suspend);
 }
 
 #[test]
 fn a_partition_can_split_the_group_and_a_late_candidate_cannot_rewind_it() {
-    // Honest peers may have different inputs. The local timer proves no agreement.
+    // Honest peers may have different inputs. A local decision proves no agreement.
     let mut alice = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
     let mut bob = Round::new(BASE, &ADMINS, &MEMBERS, BOB);
-    alice.observe(0, REMOVE);
-    bob.observe(0, ADD);
+    alice.observe(REMOVE);
+    bob.observe(ADD);
     assert!(matches!(
-        alice.finish(WINDOW_MS, true),
+        alice.finish(true),
         Decision::Install { winner: ALICE, .. }
     ));
     assert!(matches!(
-        bob.finish(WINDOW_MS, true),
+        bob.finish(true),
         Decision::Install {
             winner: BOB,
             release_welcome: true,
             ..
         }
     ));
-    bob.observe(WINDOW_MS + 1, REMOVE);
-    assert_eq!(bob.finish(WINDOW_MS + 2, true), Decision::Closed);
-    // Bob could already have released Dan's Welcome. Independent comparison
-    // can stop further sends, but cannot make that key private again.
+    bob.observe(REMOVE);
+    assert_eq!(bob.finish(true), Decision::Closed);
+    // Bob could already have released Dan's Welcome. Recovery needs fresh keys.
+}
+
+#[test]
+fn the_same_transcript_with_different_authenticators_needs_investigation() {
     let mut review = Review::Hold;
     let theirs = Display {
         group: BASE.group,
         epoch: 8,
+        transcript: [9; HASH_LEN],
         authenticator: [11; HASH_LEN],
     };
     let ours = Display {
@@ -429,12 +408,14 @@ fn a_partition_can_split_the_group_and_a_late_candidate_cannot_rewind_it() {
 struct Display {
     group: Id,
     epoch: u64,
+    transcript: Id,
     authenticator: Id,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Review {
     Hold,
+    ComparePaths,
     Matched,
     Frozen,
 }
@@ -442,8 +423,10 @@ enum Review {
 impl Review {
     fn compare(&mut self, local: Display, peer: Display) {
         if *self != Self::Frozen {
-            *self = if local.group != peer.group || local.epoch != peer.epoch {
+            *self = if local.group != peer.group {
                 Self::Hold
+            } else if local.epoch != peer.epoch || local.transcript != peer.transcript {
+                Self::ComparePaths
             } else if local.authenticator == peer.authenticator {
                 Self::Matched
             } else {
@@ -458,6 +441,7 @@ fn compare_only_matching_group_and_epoch_after_catch_up() {
     let current = Display {
         group: BASE.group,
         epoch: 8,
+        transcript: [9; HASH_LEN],
         authenticator: [12; HASH_LEN],
     };
     let mut review = Review::Hold;
@@ -477,7 +461,15 @@ fn compare_only_matching_group_and_epoch_after_catch_up() {
             ..current
         },
     );
-    assert_eq!(review, Review::Hold);
+    assert_eq!(review, Review::ComparePaths);
+    review.compare(
+        current,
+        Display {
+            transcript: [14; HASH_LEN],
+            ..current
+        },
+    );
+    assert_eq!(review, Review::ComparePaths);
     review.compare(current, current);
     assert_eq!(review, Review::Matched);
 }
