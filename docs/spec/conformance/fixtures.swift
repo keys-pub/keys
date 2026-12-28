@@ -7,6 +7,7 @@ func seed(_ n: UInt8) -> Data { Data(repeating: n, count: 32) }
 func domain(_ label: String) -> Data { Data(("keys.pub/" + label + "\0").utf8) }
 func hash(_ data: Data) -> Data { Data(SHA384.hash(data: data)) }
 func number(_ n: Int) -> Data { withUnsafeBytes(of: UInt64(n).bigEndian) { Data($0) } }
+func shortNumber(_ n: Int) -> Data { withUnsafeBytes(of: UInt16(n).bigEndian) { Data($0) } }
 
 // CryptoKit exposes X-Wing and the file primitives. Use OpenSSL for ML-DSA-44
 // so the fixture writer and Rust verifier have independent implementations.
@@ -60,16 +61,8 @@ struct TestSigner {
 func recipient(_ n: UInt8) throws -> XWingMLKEM768X25519.PublicKey {
     try XWingMLKEM768X25519.PrivateKey(seedRepresentation: seed(n), publicKey: nil).publicKey
 }
-func authorities(_ start: UInt8) throws -> [TestSigner] {
-    try (start...start+2).map(TestSigner.init).sorted {
-        $0.publicKey.lexicographicallyPrecedes($1.publicKey)
-    }
-}
-func descriptor(_ keys: [TestSigner]) -> Data {
-    keys.reduce(Data()) { $0 + $1.publicKey }
-}
-func identity(_ keys: [TestSigner]) -> Data {
-    hash(domain("identity") + Data([1]) + descriptor(keys))
+func identity(_ owner: TestSigner) -> Data {
+    hash(domain("identity") + Data([1]) + owner.publicKey)
 }
 func working(_ n: UInt8) throws -> Data {
     try TestSigner(n).publicKey + recipient(n+1).rawRepresentation
@@ -83,56 +76,33 @@ func record(_ role: String, _ sk: TestSigner, _ body: Data) throws -> Data {
 }
 
 let zeroDigest = Data(repeating: 0, count: 48)
-let original = try authorities(1)
-let replacement = try authorities(6)
-let alice = identity(original)
-let bobRoots = try authorities(14)
-let bob = identity(bobRoots)
-func approvals(_ signers: [TestSigner], _ label: String, _ prefix: Data) throws -> Data {
-    let input = domain(label) + prefix
-    return try signers[0].signature(for: input) + signers[1].signature(for: input)
-}
-func history(_ id: Data, _ keys: [TestSigner], _ seq: Int, _ prev: Data,
+let owner = try TestSigner(1)
+let alice = identity(owner)
+let bobOwner = try TestSigner(14)
+let bob = identity(bobOwner)
+func history(_ owner: TestSigner, _ seq: Int, _ prev: Data,
              _ op: UInt8, _ arg: Data) throws -> Data {
-    let p = id + Data([1, 3]) + number(seq) + prev + Data([op]) + arg
-    return try p + approvals(keys, "history", p)
+    let p = identity(owner) + Data([1]) + number(seq) + prev + Data([op]) + arg
+    return try p + owner.signature(for: domain("history") + p)
 }
-func head(_ frame: Data) -> Data { hash(domain("head") + frame.dropLast(2 * 2420)) }
-let events: [(UInt8, Data)] = try [
-    (5, working(4)), (2, Data("example.org".utf8)), (3, number(2)),
-    (1, Data(0..<16) + Data("alice".utf8)), (7, descriptor(replacement) + working(9)),
-    (6, working(19)), (4, Data())
-]
-var chain = [Data]()
-for (i, event) in events.enumerated() {
-    let prev = chain.last.map(head) ?? alice
-    chain.append(try history(alice, i < 5 ? original : replacement, i+1, prev, event.0, event.1))
-}
-let epoch = head(chain[0])
+func head(_ frame: Data) -> Data { hash(domain("head") + frame.dropLast(2420)) }
+let created = try history(owner, 1, alice, 1, working(4))
+let rotated = try history(owner, 2, head(created), 2, working(19))
+let retired = try history(owner, 3, head(rotated), 3, Data())
+let chain = [created, rotated, retired]
+let epoch = head(created)
 let leafKey = try TestSigner(33).publicKey
 let credential = try record("mls-leaf", TestSigner(4), alice + epoch + hash(leafKey))
-let bobCreate = try history(bob, bobRoots, 1, bob, 5, working(17))
+let bobCreate = try history(bobOwner, 1, bob, 1, working(17))
 
-// Local exchange with one rotation. The earlier, shorter bundle is also valid.
-let localRoots = try authorities(56)
-let localID = identity(localRoots)
-let created = try history(localID, localRoots, 1, localID, 5, working(59))
-let rotated = try history(localID, localRoots, 2, head(created), 6, working(61))
-var localContact = descriptor(localRoots)
-for frame in [created, rotated] {
-    localContact += withUnsafeBytes(of: UInt16(frame.count).bigEndian) { Data($0) }
-    localContact += frame
+// Every frame has one owner signature. Prefixes ending at a frame boundary
+// are valid historical copies, including the one before the rotation.
+var contact = alice + Data([1]) + owner.publicKey
+for frame in chain {
+    contact += shortNumber(frame.count)
+    contact += frame
 }
 
-// FE is a test double for the future profile. No production successor is assigned.
-let successor = try authorities(53)
-let moveFrame = try history(bob, bobRoots, 2, head(bobCreate), 8, Data([0xfe]) + descriptor(successor))
-let acceptance = Data([1]) + descriptor(bobRoots) + moveFrame.dropLast(2 * 2420)
-let testApprovals = try approvals(successor, "accept-move", acceptance)
-let countOne = Data([0, 1])
-let request = Data([1]) + seed(21) + countOne + alice
-let requestHash = hash(domain("batch-request") + request)
-let receipt = try record("witness-batch", TestSigner(11), requestHash + countOne + number(1) + epoch)
 let message = Data("Hello, Keys!\n".utf8)
 func signature(_ binding: Data?, _ mode: UInt8, over data: Data = message) throws -> Data {
     let sk = try TestSigner(4)
@@ -160,6 +130,14 @@ func chunks(_ input: Data, key: SymmetricKey, binding: Data) throws -> Data {
 let founders = [alice, bob].sorted { $0.lexicographicallyPrecedes($1) }
 let policy = Data([1, 0]) + seed(22) + Data([2]) + founders[0] + founders[1]
 let group = hash(domain("mls-group") + policy)
+
+// At epoch seven the first founder invites Carol privately. The second will commit.
+let carol = try identity(TestSigner(34))
+let roster = (founders + [carol]).sorted { $0.lexicographicallyPrecedes($1) }
+var invitation = Data([1, 5]) + seed(35) + shortNumber(policy.count) + policy
+invitation += founders[1] + shortNumber(roster.count)
+for id in roster { invitation += id }
+
 func attachment(_ data: Data, id: UInt8) throws -> (Data, Data) {
     let prefix = Data([1, 4]) + seed(id) + number(data.count) + number(1_800_000_000)
     let binding = hash(domain("attachment") + group + number(7) + alice + prefix)
@@ -192,11 +170,11 @@ func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
 }
 let examples: [String:Any] = try [
     "signerID": keyID(TestSigner(4)).base64EncodedString(),
-    "localContact": localContact.base64EncodedString(),
-    "move": moveFrame.base64EncodedString(), "testApprovals": testApprovals.base64EncodedString(),
+    "contact": contact.base64EncodedString(),
     "identity": alice.base64EncodedString(), "history": chain.map { $0.base64EncodedString() },
     "heads": chain.map { head($0).base64EncodedString() }, "bobCreate": bobCreate.base64EncodedString(),
-    "witness": receipt.base64EncodedString(), "credential": credential.base64EncodedString(),
+    "credential": credential.base64EncodedString(),
+    "invitation": invitation.base64EncodedString(),
     "message": String(decoding: message, as: UTF8.self),
     "detached": signature(nil, 0).base64EncodedString(),
     "attachment": descriptorBytes.base64EncodedString(), "blob": blob.base64EncodedString(),

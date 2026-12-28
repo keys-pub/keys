@@ -1,106 +1,97 @@
 # Keys Protocol 1 · identity history
 
-**Draft wire profile.** This chapter covers public history. See the [design review](README.md) for assumptions, [witnesses](witnesses.md) for freshness and [messages](messages.md) for delivery. All numeric fields are unsigned big-endian. Octets are hexadecimal. `||` concatenates bytes. `H` always returns all 48 bytes of SHA-384. Use every byte for every Keys digest, including identity ID `I`, signer ID `K`, group ID and history links. Random message IDs, challenges, group randomness, file keys and the seeds for ML-DSA-44 and X-Wing remain 32 bytes. `D(label)` is the ASCII bytes of `keys.pub/`, then the case-sensitive ASCII label, then one NUL. Use checked arithmetic. Enforce bounds while reading.
+Alice hands Bob a contact file. Bob verifies the history on his Mac and compares its details with Alice. Later she can give him a new copy to rotate her working keys or retire the identity. A valid copy proves what the owner signed. It cannot prove that no later copy exists.
+
+**Binary conventions.** Unsigned integers are big-endian. Single octets in layouts are hexadecimal. `||` concatenates bytes. `H` returns all 48 bytes of SHA-384. `D(label)` is ASCII `keys.pub/`, the exact case-sensitive ASCII label and one NUL. Use checked arithmetic and enforce bounds while reading. [Local policy](transitions.md#local-policy) applies before starting work and at release.
 
 ## 1. Identity and authority
 
-An identity has **three independent administrative keys**. Any two can jointly authorize one history change. These are two ordinary [ML-DSA-44 signatures](https://csrc.nist.gov/pubs/fips/204/final), individually verified. There is no shared private key, reconstructed seed or new threshold cryptography. Generate the keys on separate signing devices or isolated offline environments using independent OS randomness. Never derive them from a common recovery seed or put two under the same unlock credential, device, sync or backup authority.
-
-For **every ML-DSA-44 role**, including witnesses and MLS leaves, generate a fresh 32-byte seed with an approved random bit generator providing at least 192 bits of security strength. Keys requires this to retain category 2 under [FIPS 204 §3.6.1](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf). A generator providing 128 to less than 192 bits reduces the claim to category 1. Verify the generator and its configuration when selecting a provider. Seed length alone cannot establish its strength. Stop key generation or signing if the required randomness is unavailable.
+One ML-DSA-44 **owner key** signs the history. Keep its secret separately protected and unlock it only for identity changes. The owner can keep it offline. Everyday use needs only the working keys and the verified history. Each generation has a distinct ML-DSA-44 content signing key and a 1,216-byte [X-Wing Archive key](messages.md#suite). [MLS leaves](groups.md#device-credentials) have their own keys. Never derive two roles from one seed.
 
 ```
-R0 = pk[0] || pk[1] || pk[2]          # initial descriptor, 3,936 bytes
-I  = H(D("identity") || 01 || R0)      # permanent 48-byte identity ID
-K  = H(D("signer") || pk)              # individual 48-byte signing key ID
+R = ownerPublicKey[1312]
+I = H(D("identity") || 01 || R)
+K = H(D("signer") || signingPublicKey[1312])
 ```
 
-Every descriptor is exactly three canonical 1,312-byte ML-DSA-44 public keys in strictly increasing lexicographic byte order. Reject duplicate keys or key IDs. Derive K from one raw canonical public key. Use separate types for I and K. An ID selects a candidate. Always verify with the exact public key and require the correct role.
+`I` identifies the owner across working-key changes. `K` selects an individual signer. Use separate types for these 48-byte values, verify with the exact canonical public key and enforce the role. An owner-key change always creates a new identity.
 
-Encode each ID as exactly **88 lowercase [Bech32m](https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki) characters**. Use HRP `keys` for I and `ksig` for K, followed by `1`, 77 data characters and a six-character checksum. Convert the 48 bytes from 8 to 5 bits with zero padding and no witness version. Calculate the checksum on that encoding. Never shorten encoded text. Decode only the expected role and require an exact canonical round trip. Reject other lengths, nonzero padding, case variants and the original Bech32 checksum. Binary fields contain the 48 raw bytes.
+Encode both IDs as exactly **88 lowercase [Bech32m](https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki) characters**. Use the prefix `keys` for I and `ksig` for K, then `1`, 77 data characters and six checksum characters. Convert 8 to 5 bits with zero padding, without any additional version symbol. Require the expected role and an exact canonical round trip. Reject other lengths, nonzero padding, case variants and the original Bech32 checksum. Never truncate an ID.
 
-A new reader obtains R0 separately, checks its size and order, computes I and matches all 48 bytes to the requested ID. Authenticate the creation frame and require its first predecessor to equal I. A directory cannot establish ownership by choosing both I and R0. First contact requires verified account evidence or independent comparison of the complete 88-character ID. For a [direct local exchange](macos.md#manage-identities-and-rotate-keys), also compare the profile, sequence and full head to check which working keys the owner is using. There is only one text form per role.
-
-Pin the exact initial descriptor, ID, profile and verified checkpoint. Retain the full public key bytes and authenticated history, including the current descriptor. Reject conflicting descriptors under a single ID or ambiguous signer selections. Never overwrite a pin or merge histories. Recovery changes the current descriptor while preserving I and R0. A [profile move](transitions.md#planned-move-while-both-profiles-are-trustworthy) creates a new identity instead.
-
-Each working epoch authorizes an independent ML-DSA-44 content key and a 1,216-byte [X-Wing archive key](messages.md#suite). [MLS](groups.md) uses dedicated KeyPackages and separate group keys. No conversion or seed reuse across keys, roles or epochs. New identity creation requires all three administrators to confirm custody on their own devices. Test each signer and each recipient key locally before proposing it. Evidence of custody is an enrollment requirement. A remote observer can verify only the published approvals.
+For every ML-DSA-44 role require an approved random bit generator providing at least 192 bits of security strength for a fresh 32-byte seed. [FIPS 204 §3.6.1](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) requires this for category 2. Seed length alone does not establish generator strength. Use maintained providers, canonical encodings, pure ML-DSA-44 with empty context and fresh hedged signing randomness. Stop if required randomness is unavailable. Sign the exact domain and record bytes. No prehash variant, algorithm negotiation or fallback. MLS retains its standard labeled inputs.
 
 ## 2. Verify before decoding
 
-Use FIPS 204 **pure** ML-DSA-44, external signing and verification with empty context. The domain bytes below are part of the message. Use a maintained implementation, strict FIPS encodings, 2,420-byte signatures and fresh hedged signing randomness. No prehash variant, DER, algorithm choice or classical retry. Sign the complete domain and encoded record, even when one field is a file digest. Use distinct keys and domains for administrative, content, witness and [MLS leaf](groups.md#device-credentials) signatures. MLS uses its own labeled inputs. A valid signature in one role never grants authority in another.
+Each event carries exactly one owner signature. The first 49 bytes identify the key and profile. The last 2,420 bytes are the signature.
 
 ```
-P = I[48] || 01 || mask[1] || u64(seq) || prev[48] || op[1] || arg
-F = P || sigLo[2420] || sigHi[2420]
-sigX = ML-DSA-44.Sign(adminSecret[X], D("history") || P)
+P = I[48] || 01 || u64(seq) || prev[48] || op[1] || arg
+F = P || ML-DSA-44.Sign(ownerSecret, D("history") || P)
 head = H(D("head") || P)
 ```
 
-The first 50 bytes are the routing header. Bits 0, 1 and 2 of `mask` select the sorted administrator slots. Require exactly `03`, `05` or `06`. Order signatures by increasing slot. A mask is signed. It is never a license to obtain keys from an untrusted record.
-
 ```
-receive(F, I, currentDescriptor):
-    require 4947 <= len(F) <= 16384
-    require first 48 bytes == I and next byte == 01
-    (lo, hi) = selectTwo(currentDescriptor, F[49])
-    (P, a, b) = split off two final 2420-byte signatures
-    require verify(lo, D("history") || P, a)
-    require verify(hi, D("history") || P, b)
-    return authenticated(P[50:], H(D("head") || P))
+receive(F, I, R):
+    require len(F) in {2526, 5054}
+    require F[0:48] == I and F[48] == 01
+    require H(D("identity") || 01 || R) == I
+    require R matches the exact stored key if pinned
+    (P, signature) = split off the final 2420 bytes of F
+    require verify(R, D("history") || P, signature)
+    return authenticated(P[49:], H(D("head") || P))
 ```
 
-Use the same immutable bytes throughout. Before **both** checks pass, permit only framing, bounds, fixed key selection, cryptographic operations and byte comparisons. No body parsing, sequence reads, logging of claims, proof requests or state mutation. No single-frame trust without an expected ID and verified descriptor. For initial local inspection, a candidate I derived from the supplied R0 may be shown as unpinned after verification.
+Before verification, allow only framing, bounded key decoding, cryptographic operations and fixed comparisons. Do not read sequence, predecessor, opcode or working keys, log claims, or change contact state. Use the same immutable bytes throughout. A new contact supplies a candidate R and I. Verification alone cannot establish whose key this is.
 
-Hash the exact authenticated prefix to link history. Two valid randomized signatures over the same prefix describe one event. Always verify both signatures on receipt. Deduplicate by identical P only after verification, keep the first valid encoding, and journal and resend the exact original bytes on retry. Different masks make different prefixes. Never reconstruct signed data by reserializing parsed values.
+Compare authenticated prefixes exactly after checking every signature. Randomized signatures over the same P describe the same event. Retain the first valid encoding and retransmit the original bytes. Never reserialize a parsed body for verification.
 
 ## 3. State transitions and recovery
 
-| Opcode | Meaning | Entire argument |
-| --- | --- | --- |
-| `05` | Create | Content public key followed by archive public key, 2,528 bytes |
-| `06` | Rotate working keys | Same layout, both new |
-| `07` | Replace administrators and recover | Fresh descriptor followed by both new working keys, 6,464 bytes |
-| `01` | Claim GitHub | 16 raw Gist ID bytes followed by a 1–39 byte lowercase ASCII login |
-| `02` | Claim HTTPS | ASCII hostname up to 253 bytes |
-| `03` | Revoke claim | Exactly `u64(activeClaimSequence)` |
-| `04` | Retire identity | Empty, permanent |
-| `08` | [Move to a later profile](transitions.md#planned-move-while-both-profiles-are-trustworthy) | Target profile byte and 1–11,436 bytes of initial destination descriptor, permanent |
+| Opcode | Meaning | Entire argument | Frame bytes |
+| --- | --- | --- | ---: |
+| `01` | Create | Content public key (1,312 bytes), then Archive public key (1,216 bytes) | 5,054 |
+| `02` | Rotate | Both fresh working keys, same layout | 5,054 |
+| `03` | Retire | Empty | 2,526 |
 
-Reject unknown operations, missing or surplus bytes, padding, trailing objects and ambiguous encodings. There are no timestamps or optional fields. A login consists of nonempty `[a-z0-9]+` groups separated by single hyphens. A hostname has at least two dot-separated labels of 1–63 bytes in `[a-z0-9-]` with alphanumeric ends. Require a letter in the final label. Exclude IP literals, trailing dots and `xn--` labels. Only lowercase ASCII goes on wire. Display the Gist ID as exactly 32 lowercase hex digits in byte order.
+1. Start at sequence zero with `head = I` and no working keys. Require exactly the next sequence and the full previous head. Only Create can start a chain. Create cannot recur. Reject unknown operations, wrong lengths and all trailing data.
+2. Create and Rotate install both working keys atomically. Validate key encodings and [KEM inputs](messages.md#suite). Reject reuse of the owner key, any earlier content key or either component of an earlier Archive key. The installing event's head is the working epoch. Keep old public keys for historical verification.
+3. Retire permanently ends new use. Reject every subsequent event. Permit up to 1,024 events with position 1,024 reserved for retirement. At the last working generation, prepare a new identity before another rotation is needed.
+4. On rotation or retirement invalidate superseded credentials, unused KeyPackages, invitations, send approvals and pending transfers. Stop sends to the old leaf. Follow the [MLS replacement rules](groups.md#joining-and-removing-members). Older signed data may remain valid historically. Rotation cannot recall a file or erase another person's copy.
 
-Stage updates against `(I, descriptor, sequence, head, workingEpoch, activeClaim, retired, usedKeys)`. Initialize with R0, sequence zero, `head = I`, empty working state and R0 keys marked used. This initial state is local verification input. It cannot serve as a published checkpoint.
-
-1. Require a nonretired chain, checked successor of the current sequence, and `prev` equal to the current head. At sequence 1 require create and `prev = I`. Each later frame must link to the full preceding head and cannot be a create. At 2⁶⁴−1 there is no successor.
-2. Creation, rotation and recovery install both working keys together. Their epoch ID is the new head. Require canonical keys, valid X-Wing inputs, distinct roles and no historical public-key reuse. Reject either reused component of an X-Wing key. Close the prior epoch and invalidate its MLS credentials, unused KeyPackages and pending invitations for new use. Restart affected direct chats with fresh group IDs. In group chats, follow the [device replacement rules](groups.md#joining-and-removing-members). Preserve old public epochs for historical checks. Ordinary rotation retains an active claim.
-3. Recovery is approved by **two current administrators**, never by the proposed replacements. Require three new administrator keys and two new working keys. Activate all five atomically for subsequent records, clear the claim and invalidate old pending invitations and KeyPackages. Require a new post and fresh verification before using an account name. Preserve I, earlier history and retirement rules. Recovery cannot undo retirement.
-4. Require no active claim before either claim operation. Record its sequence and head. A revoke must target exactly the active claim, then clear it. No self-revocation, duplicate revoke, revoke of a revoke or reactivation of prior claims. External availability never changes history.
-5. Retirement and Move both clear the claim and permanently end new use. A valid Move closes the source even on clients that cannot interpret the destination. A link requires separate checks under both profiles. Neither operation erases previously shared secrets. [Local policy](transitions.md#existing-files-and-signatures) governs historical access.
-6. Advance sequence and head, preserving the received frames. Commit public state only at a [verified checkpoint](witnesses.md). Never partially apply a suffix. A failed check leaves the saved checkpoint intact and blocks current status.
+**Writing.** Use one active owner history writer. On the device holding the working keys, verify new key correspondence and test an Archive round trip. On the signing device, compare the proposed public keys with the working device's trusted display and review the operation. Persist the predecessor and proposed prefix before signing. Commit the signed frame, any new keys and the new checkpoint durably before exporting. After interruption recover that exact operation. Never authorize competing successors or resume an old writer from an uncertain backup. For offline custody, carry only public inputs and the signed result between devices. Verify the full previous history against the owner's journal on the signing device.
 
 ### Loss or theft
 
-If one administrator is missing or exposed, freeze local use, obtain the latest verified checkpoint on clean devices and have the two unaffected administrators approve `07`. Independently check the replacement keys and test access before signing. Publish through redundant witnesses and recheck the new head. Destroy superseded signing keys, remove old device access and notify contacts. Keep archive secrets only under an explicit retention policy. Never back up ephemeral keys.
+- **Working secret exposed.** With a safe owner key and reliable journal, rotate both working keys on a clean device. Distribute the update directly and notify affected contacts independently. Recipients may keep using the old keys until they learn of the change.
+- **Owner key lost.** Restore only from a protected backup when exclusive custody and the latest writer state can be established. Otherwise create a fresh identity and [verify it again](transitions.md#replacing-an-identity). An encrypted backup of a private key is another copy of its authority.
+- **Owner key possibly compromised or history forked.** Freeze that identity. A holder of the owner key can sign apparently valid replacements or retirement. No event from that key can settle the dispute. Independently establish a new identity. Keep any deliberately retained Archive secrets for decryption only.
 
-Recovery assumes a settled checkpoint. Check both surviving signer journals for an unfinished approval. If a fully signed successor exists, reconcile it through the witnesses first. If a missing signer might hold the only copy of a valid successor, a fresh round alone cannot exclude later publication. Do not bypass the journal or produce a competing successor. Keep the identity frozen until reconciled, or establish a new identity independently.
+## 4. Contact exchange
 
-If two administrators are unavailable, there is no administrative reset. If two might be compromised, stop trusting the chain even if witnesses agree on its head. Establish a new identity and compare its ID independently with each contact. A directory, an email reset or an attacker-controlled old quorum cannot safely authorize re-pinning.
+Exchange a complete portable bundle by direct copy or a user-selected channel. Each record length covers F alone. The fixed header lets a reader select one installed profile and compare the entire owner key before replay.
 
-## 4. Account control
+```
+bundle = I[48] || 01 || R[1312] || record[1] || ... || record[n]
+record = u16(len(F)) || F
+```
 
-Publish a short commitment to the active, fully verified claim. The proof text is ASCII `keys.pub/1`, one space, the canonical text identity ID, one space, then unpadded canonical [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5) of that claim’s 48-byte head. The head encodes as 64 characters and the proof is 164 bytes before an optional line ending. The claim head remains stable across working-key rotations. Recompute the expected text locally. Allow one optional final LF or CRLF only. Never search a page for a substring or treat the commitment as a standalone signature.
+The header is 1,361 bytes. Require 1–1,024 records, at most 5,176,177 bytes including the header, and exact EOF. Recompute I, check every frame against the header and replay the entire history on a private copy. Do not apply a valid prefix of an invalid import. Apply a decision only if the saved state still matches the starting snapshot.
 
-- **GitHub.** Create a public placeholder Gist to obtain its ID before signing. Retrieve the current [Gist API resource](https://docs.github.com/en/rest/gists/gists#get-a-gist) at `https://api.github.com/gists/{hexID}`. Require matching ID, `public == true`, `owner.login` lowercased in ASCII equal to the claimed login, and a complete `files["keyspub.txt"].content` matching the proof. Reject truncation at either level, duplicate JSON keys, missing required fields or ambiguous responses. Never follow a returned URL. Cap the decoded response at 1 MiB and proof text at 1 KiB.
-- **HTTPS.** Fetch exactly `https://{hostname}/.well-known/keyspub.txt` on port 443. Require a matching body of at most 1 KiB. Use a client that [restricts outgoing destinations](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). Resolve the absolute name, reject nonpublic and special-use addresses including mapped forms, and bind the connection to a checked address while validating TLS for the original hostname. Repeat on reconnect. Disable this check if routing cannot be enforced, and report the service as unavailable in that case.
+**First contact.** Compare the profile, complete ID, sequence and full head with the owner's current trusted display in person or over an independently authenticated channel. For version 1 display the sequence in decimal and the head in 64 unpadded [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5) characters. A comparison of the file with itself proves nothing. The same ID may identify an older working generation. Require a live history for new use. A retirement is historical only. Confirm explicitly, then save the exact key, authenticated history and checkpoint. Labels are local and confer no authority.
 
-Require authenticated HTTPS, fresh requests with cache revalidation, HTTP 200, no redirects, no cookies or credentials, and a 10-second deadline per fetch. Apply byte limits during reads. Fetch only for the selected, active, fully validated claim and match the exact requested service and normalized name. A signer can still supply hostile input. A search result must never trigger arbitrary background requests.
+| Incoming history for a saved contact | Local decision |
+| --- | --- |
+| Invalid or unrelated | Reject. Do not let arbitrary input disable the contact or replace the pin. |
+| Identical authenticated prefixes | No change, even if signature bytes differ. |
+| Strict prefix of the saved history | Stale. Preserve the saved state. |
+| Verified extension ending in rotation | Record the new head and block superseded keys immediately. Compare the latest checkpoint with the owner before using the replacement. A newer extension invalidates pending confirmation. |
+| Verified extension ending in retirement | Keep a permanent retirement record and stop new use, even if an intermediate rotation was never confirmed. |
+| Different valid prefixes at the same position under the pinned owner | Preserve both histories and freeze the identity. A longer branch cannot resolve a conflict. |
 
-**Publishing.** Preview the permanent public fields. Sign and append the claim, then let the user copy the proof into the Gist or site. Until rechecked, show “Awaiting proof.” If posting fails, resume with the same proof or revoke. Removing the post stops live verification but leaves the claim on-chain. To unlink permanently append a revoke and remove the post. Replacing a claim requires revocation first.
-
-**Reading.** On a missing or mismatched post, withhold the identity. On timeout, rate limit, transport error or ambiguous evidence show “Could not check.” Never silently substitute an old success. Bind evidence to the identity, active claim head hash and observed head. Discard results if any of these change while the check is running.
+Show **last verified locally** with the sequence and head. A peer may withhold a later rotation, retirement or conflicting branch indefinitely. Ask the owner to compare again when freshness matters. Do not send automatic lookups or announce a global verification state.
 
 ## 5. Version lifecycle
 
-Version `01` identifies this entire unpublished profile. Apply [local policy and rollback rules](transitions.md#local-policy) before any ordinary operation and at commit. Reject unknown record versions, domains and operations without fallback. A recognized Move is a terminal version 1 record. Its authenticated destination byte confers no permission to invoke an unsupported reader.
+Version `01` identifies this entire unpublished profile. Reject unsupported record versions and domains without probing alternate formats. After publication a change to cryptographic inputs, encodings or acceptance rules requires a new reviewed profile. [Migration](transitions.md) uses independent contact comparison. Never rewrite history or automatically repin a contact.
 
-After publication, changed cryptographic inputs, encodings or acceptance rules require a new reviewed version. Never rewrite existing frames or silently repin contacts. If version 1 can no longer authenticate a transition, [establish trust independently](transitions.md#emergency-after-trust-is-lost).
-
-See the [fixtures and rejection cases](conformance/README.md).
+See the [examples and rejection tests](conformance/README.md).

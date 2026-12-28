@@ -1,75 +1,52 @@
 # Keys Protocol 1
 
-A sender wants to encrypt a file to `alice@github`. The directory suggests an identity. Keys must establish which keys Alice controls, whether she still publishes that identity, whether her history is current and whether someone stealing her laptop next year could open today's transfer.
+Alice wants to send Bob a file. They exchange signed contacts and compare the IDs and history heads on their devices. Alice can then encrypt an archive for Bob, sign a document or invite him to a chat. No account, online registration or hosted infrastructure is required.
 
-**Design decision.** Start a new protocol family with post-quantum signatures and hybrid post-quantum encryption. No compatibility reader, converted keys, imported trust, algorithm menu or classical fallback. This replaces an unpublished draft, so version 1 remains available. No app, service or deployed wire format changes with this proposal.
+**Design decision.** Start a new protocol family with one owner key per identity, direct verification and peer delivery. The owner signs each change once. Users control which profiles to trust locally. There is no periodic check-in. The protocol has no compatibility reader, imported trust or fallback suite. This is an unpublished design with test examples. It changes no deployed app or wire format.
 
-| Decision | Benefit | Cost or boundary |
+| Decision | Benefit | Limit |
 | --- | --- | --- |
-| [Cryptographic migration](transitions.md) | Users control their devices, identity owners approve moves and contacts confirm new pins. Local use needs no check-in. | Offline devices can miss warnings and retirements indefinitely. |
-| [ML-DSA-44 and SHA-384](history.md) | Keys and the selected MLS suite share a signature scheme and hash function. | NIST signature category 2. A public key takes 1,312 bytes and a signature takes 2,420 bytes. |
-| [Full IDs](history.md#1-identity-and-authority) | One 48-byte SHA-384 value per identity or signing key. | Each ID takes 88 Bech32m characters. Compare the entire ID. |
-| [One HPKE suite for MLS and Archive](messages.md#suite) | X-Wing, HKDF-SHA384 and ChaCha20-Poly1305. The same AEAD also encrypts file chunks. | Keep archive keys separate from MLS. Each archive recipient adds 1,168 bytes. |
-| [Two of three administrators](history.md#3-state-transitions-and-recovery) | A single stolen key cannot authorize changes. From a settled checkpoint, the other two can replace all keys under the same pin. | Two independently protected approvals for each history change. Loss or compromise of a quorum exceeds recovery. |
-| [Five of seven witnesses](witnesses.md) | Two operators can be offline. Full mirrors let known contacts continue without a directory. | Five must agree. Each learns the queried identity. |
-| [MLS attachments](messages.md#mls-attachments) | One encrypted file serves the current roster. MLS carries its key and digest. Recipients can download later. | Requires a conversation and temporary encrypted storage. A retained file key can expose the file. |
+| [One owner](history.md#1-identity-and-authority) | Rotate working keys without changing the ID. Keep the owner secret offline if desired. | Anyone with that secret can sign changes. Suspected compromise requires a new identity. |
+| [Contact files](history.md#4-contact-exchange) | Verify and compare complete histories offline. Names stay local. | No global search or assurance that a newer update was delivered. |
+| [Independent migration](transitions.md) | A new pin can be verified without using the old algorithm. | Every contact has to compare again. A disconnected user can miss a warning indefinitely. |
+| [MLS for conversations](groups.md) | One protocol for two people and larger groups, with one encrypted message per send. | The sender delivers copies. A missing committer can delay group changes. |
+| [Send a file](messages.md#mls-attachments) | Give the current roster the file key inside MLS and transfer one encrypted blob. | The recipient needs the message and the blob before expiry. |
+| [Export an archive](messages.md#archive-envelope) | A portable encrypted file reopens with the original Archive secret, independent of chat state. | Deliberately lacks forward secrecy. |
 
-## If a primitive becomes untrustworthy
+## How trust changes
 
-**No central authority can disable Keys through the protocol.** Each user can [block a profile locally](transitions.md#local-policy) without invoking the suspect cryptography. Warnings are advisory. No permission expires because a device has been offline. A disconnected user may miss a warning indefinitely.
-
-- [Local contacts](transitions.md#offline-replacement) can replace keys in person. Exchange the new contact bundle and independently compare the full ID and exact history checkpoint. No witness or approval from the old identity is needed.
-- [Public contacts](transitions.md#planned-move-while-both-profiles-are-trustworthy) can follow a move while both profiles remain trustworthy. Require both identities' approval, fresh public histories at confirmation and the contact's consent. Only the old identity closes.
-- [After trust is lost](transitions.md#emergency-after-trust-is-lost), verify the new identity independently. Rebuild MLS groups and reassess old files. New keys cannot repair already exposed data.
-
-A reviewed successor can be installed offline. Protect software distribution independently and preserve existing restrictions. No automatic algorithm negotiation. **No production successor is defined yet.**
+1. **First contact.** The app verifies the bundle. Compare the complete profile, ID, sequence and head against the owner's trusted display. A signature alone cannot bind a local label to a person.
+2. **Working key change.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A verified retirement closes that identity.
+3. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
 
 ## Conversations
 
-[Messaging Layer Security (MLS)](groups.md) is the only chat protocol. A direct chat starts as a two-member MLS group with stricter membership rules.
+A direct chat is an MLS group with two peers and stricter membership rules. [Adding a third person](groups.md#expanding-a-direct-chat) requires consent from both original participants through a normal MLS proposal and Commit. They are separate actions by distinct people. The newcomer gets no earlier conversation or file keys. Starting a separate group preserves a private thread. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) as well would require a second chat implementation and a protocol switch during expansion.
 
-| Use | Setup and steady state | Main tradeoff |
-| --- | --- | --- |
-| [One-to-one chat](groups.md) | Two people share an MLS group. Both must approve its first expansion. | An offline first contact needs a published KeyPackage. Opening the request requires acceptance. A lost device requires a fresh conversation. |
-| [Add a third person](groups.md#expanding-a-direct-chat) | A single MLS commit changes the verified audience and moves the same thread to group mode. The newcomer starts at the new epoch. | The group ID links the two stages. Choose a separate group to keep the private conversation open. |
-| [Group chat](groups.md) | One MLS application ciphertext per message. Administrators manage later changes. | Membership, ordering and catch-up need durable coordination. The hybrid post-quantum MLS suite is a draft. |
-| [Send a file](messages.md#mls-attachments) | Upload one encrypted object and send one 130-byte MLS application payload, even for an offline recipient. | A download needs the original message and object before expiry. |
-| [Export an archive](messages.md#archive-envelope) | Create a portable encrypted copy that reopens outside a conversation. | Anyone with a matching archive secret can decrypt a saved copy later. |
-
-**Why MLS?** One protocol lets a private chat grow into a group without sharing earlier messages. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) for direct chats would add a second key-management system and require a protocol switch when someone joins.
-
-See the [native macOS requirements](macos.md) and [executable cross-language examples](conformance/README.md).
+Peers exchange one-time KeyPackages directly. An unused package enables a first message to be prepared for an offline contact. Each participant stores outgoing ciphertext locally and can hand it off later. Delivery requires a path to the recipient. See [peer exchange](groups.md#ordering-and-offline-delivery) and the [native Swift app with Rust core](macos.md).
 
 ## Basis for the defaults
 
-Use the signature and hash choices from [MLS suite `0x0020`](groups.md#cryptographic-profile) across the Keys protocol. This leaves one signature parameter set and one application hash algorithm to implement, test and review in the application. Generate independent keys for each role. The hybrid KEM still combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519.
+[MLS suite `0x0020`](groups.md#cryptographic-profile) and Keys share ML-DSA-44, SHA-384 and the same [HPKE suite](messages.md#suite) for MLS and Archive. The hybrid X-Wing KEM combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519. HPKE uses HKDF-SHA384 and ChaCha20-Poly1305. Use separate keys and contexts for every role. Preserve the standard internal SHAKE and SHA-3 operations of the underlying primitives. The selected hybrid suites remain drafts.
 
-**Signature tradeoff.** Under [FIPS 204 §§3.6.1 and 4](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf), ML-DSA-44 provides category 2 and ML-DSA-65 provides category 3 when the key generator meets the specified randomness requirements. This design accepts the lower margin for long-lived administrative, content and witness signatures to reduce key and signature sizes. MLS already uses ML-DSA-44. Two independent approvals protect against loss or theft of one key. They do not increase the algorithm's category. A category 3 requirement for durable signatures would justify retaining a second parameter set.
+**Signature tradeoff.** [FIPS 204 §§3.6.1 and 4](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) places ML-DSA-44 in category 2 and ML-DSA-65 in category 3 when generation meets the strength requirements. The design accepts the smaller margin in exchange for one parameter set and smaller keys and signatures. Require a generator providing at least 192 bits of security strength for ML-DSA-44 key generation.
 
-**Hash tradeoff.** Use all 48 bytes of SHA-384 for history links, working epochs, witness commitments, MLS hashes, file digests and archive bindings. [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384 and 128 for SHA-256. A longer hash cannot compensate for a lower signature category. It adds 16 bytes per full digest and can increase file hashing time.
-
-### Full identifiers
-
-Use all 48 bytes of each domain-separated SHA-384 digest for [identity and signing key IDs](history.md#1-identity-and-authority). Each ID fits in 88 [Bech32m characters](https://bips.dev/350/). The checksum helps detect copying errors. It supplies no authentication. Pin the actual public descriptor alongside the ID and history. A matching ID cannot settle a conflict between different descriptors.
+**Hash tradeoff.** Use all 48 bytes of SHA-384, including for [identity and signing key IDs](history.md#1-identity-and-authority). [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384. It adds 16 bytes per digest compared with SHA-256. It does not increase the signature category. The Bech32m checksum helps with copying errors. Always pin the full public key alongside the ID.
 
 ### Encoded sizes
 
-| Encoded object | Earlier ML-DSA-65 and SHA-256 draft | Protocol 1 |
-| --- | ---: | ---: |
-| Signing public key | 1,952 B | 1,312 B |
-| Raw signature | 3,309 B | 2,420 B |
-| Identity in Bech32m | 63 characters | 88 characters |
-| Creation frame with two approvals | 9,861 B | 7,475 B |
-| Recovery frame with two approvals | 15,717 B | 11,411 B |
-| Standalone signature record | 5,431 B | 3,982 B |
-| Keys credential inside MLS | 3,438 B | 2,613 B |
-| Attachment descriptor | 114 B | 130 B |
-| One witness request and response, 1 ID | 3,483 B | 2,658 B |
-| One witness request and response, 256 IDs | 21,843 B | 29,178 B |
-
-The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-for-one-or-more-identities) carries two hashes per additional identity. Above 26 identities, longer hashes outweigh the smaller signature. Figures exclude transport and history downloads. File keys, HPKE recipient slots and chunk tags keep their existing sizes.
-
-**Scope.** Preserve SHAKE inside ML-DSA, SHA-3 and SHAKE inside the hybrid KEM, and standard MLS processing. Random message IDs and file keys stay 32 bytes. The [MLS client](groups.md#cryptographic-profile) still has standards obligations outside the selected suite. The hybrid HPKE and MLS suites **remain drafts**. Review their [shared parameters](messages.md#suite) before release. The [Swift fixtures](conformance/README.md) use OpenSSL for ML-DSA-44 and CryptoKit for hashing and encryption. Production cryptography stays in Rust.
+| Object | Protocol 1 |
+| --- | ---: |
+| Owner or content signing public key | 1,312 bytes |
+| Raw signature | 2,420 bytes |
+| Identity or signer ID | 48 bytes, 88 Bech32m characters |
+| Create or Rotate event | 5,054 bytes |
+| Retire event | 2,526 bytes |
+| Contact file after creation | 6,417 bytes |
+| Standalone signature record | 3,982 bytes |
+| Keys credential inside MLS | 2,613 bytes |
+| Attachment descriptor | 130 bytes |
+| Each Archive recipient slot | 1,168 bytes |
 
 ## Why change the existing design?
 
@@ -78,20 +55,12 @@ The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-fo
 3. Each [sigchain](https://keys.pub/docs/specs/sigchain.html) starts at 1, omits the first predecessor and links subsequent statements with SHA-256 of the previous signed serialization. [The Go code](../../sigchain.go) checks the key, order and link and tracks revocations by sequence. The [directory](https://keys.pub/docs/webapi/sigchain.html) stores JSON by key and sequence.
 4. [The serializer](../../statement.go) signs ordered, compact JSON with an empty `.sig` value. It then inserts a padded Base64 signature. The [published verification recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) removes 88 bytes at `[9:97]`. The Go reader extracts those bytes, **decodes JSON to find the signer**, checks the extracted signature against the field, then reserializes, compares and verifies. The comparison protects the exact serialization. The body decoder still runs before authentication.
 
-## What the review changed
+**Authentication order.** Keys records start with a fixed-width ID and version. Check the original signed bytes before decoding the body. A supplied public key is a candidate until it matches a pin or is independently verified. MLS uses its own bounded decoder and authenticates events before releasing content.
 
-**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Native identity, witness, content and credential records start with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. A history reader checks the initial public descriptor against the full ID and any saved descriptor. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
+**Freshness.** The signed history detects changes to the verified prefix, gaps and conflicts a recipient actually sees. It supplies no proof of the latest state. For a sensitive exchange compare directly again. There is no automatic recovery from a stolen owner key or automatic distribution of revocations.
 
-**History and public claims.** Enforce typed transitions, single active claim, explicit withdrawal and permanent retirement. Link the authenticated prefix, which stays stable across randomized signatures, and verify all approvals separately. Publish a short commitment to the exact claim at the account. This avoids posting thousands of bytes of signatures and repeating identity fields in a second signed format.
-
-**Recovery.** A backup of one all-powerful root helps with loss but gives a thief equal authority. Require two ordinary signatures from separate custodians, following the [threshold authority principle](https://theupdateframework.github.io/specification/latest/#role-root). Never assemble both private keys on one Mac. A writer journal prevents routine accidental forks. It cannot repair a split history automatically.
-
-**Availability.** A cache cannot tell Bob about a revocation he has never seen. Require five of seven witnesses for each identity and mirror public histories. One [receipt format](witnesses.md#one-request-for-one-or-more-identities) covers a single lookup and an optional group lookup. Checking IDs separately by default avoids disclosing an entire contact list together. If Alice loses a signing device, two administrators can replace the set and working keys. Even if the directory and two witnesses are down, Bob can fetch the replacement from a mirror. He must check a new account post after recovery.
-
-**Forward secrecy.** MLS advances sender keys with each message. Recovery after temporary compromise depends on fresh path updates and effective erasure. Attachments use independent file keys inside authenticated MLS messages. A pending download remains exposed to compromise of that key until deletion. Online delivery uses the same format as offline delivery and carries no memory-only guarantee. Exporting an archive deliberately gives up forward secrecy to preserve later access.
+**Forward secrecy.** MLS advances sender keys with each message. Recovery after temporary exposure depends on fresh key contributions and erasure. An unconsumed initial package, retained earlier MLS state or a pending attachment key can expose a transfer. The app cannot prevent recipients from keeping plaintext.
 
 ## Release gates
 
-Require [rehearsals for offline replacement and public migration](transitions.md#required-rehearsal-before-release), independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, KeyPackage exhaustion, attachment expiry, crash recovery and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
-
-The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.
+Require [migration rehearsals](transitions.md#required-rehearsal-before-release), independent security review, a second history implementation, two interoperable MLS providers, provider validation, fuzzing, key custody and restore drills, peer partition tests and a reviewed erasure design. Test the [application's commit rule](groups.md#one-committer-per-epoch) independently of the cryptographic provider. Track NIST errata and draft changes before publication. The [cross-language fixtures](conformance/README.md) alone cannot validate the composition or establish production readiness.

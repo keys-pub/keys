@@ -1,13 +1,9 @@
-//! MLS policy and batch witness checks with public test inputs.
+//! Peer delivery and MLS application policy with public test inputs.
 use super::*;
 
 fn signed(role: &str, seed: u8, body: &[u8]) -> Vec<u8> {
-    let sk = SigningKey::<MlDsa44>::from_seed(&[seed; 32].into());
-    let id = signer_id(&sk.verifying_key());
-    let mut p = [id.0.as_slice(), &[VERSION], body].concat();
-    let signature: Signature<MlDsa44> = sk.sign(&input(role, &p));
-    p.extend_from_slice(&signature.encode());
-    p
+    let id = signer_id(&signing(seed));
+    sign_test(seed, role, &[id.0.as_slice(), &[VERSION], body].concat())
 }
 
 #[test]
@@ -18,170 +14,226 @@ fn mls_leaf_authority_and_roster_policy() {
     let epoch = bytes(&v["heads"][0]);
     let credential = bytes(&v["credential"]);
     assert_eq!(credential.len(), 2613);
+    let owner = signing(1);
     let content = signing(4);
     let authorized = |record: &[u8], key: &[u8], era: &[u8]| {
         key.len() == PUBLIC_KEY
+            && key != owner.encode().as_slice()
             && key != content.encode().as_slice()
             && authenticated(record, CREDENTIAL, "mls-leaf", &content)
                 == Some([id.as_slice(), era, &hash(key)].concat().as_slice())
     };
     assert!(authorized(&credential, &leaf, &epoch));
-    assert!(!authorized(&credential, &leaf, &bytes(&v["heads"][4])));
+    assert!(!authorized(&credential, &leaf, &bytes(&v["heads"][1])));
     assert!(!authorized(&credential, &[0; PUBLIC_KEY], &epoch));
     assert!(authenticated(&credential, CREDENTIAL, "content", &content).is_none());
     assert!(authenticated(&credential, CREDENTIAL, "mls-leaf", &signing(33)).is_none());
 
-    // This credential is correctly signed but reuses the authorizing key as the leaf.
-    let reused = signed(
-        "mls-leaf",
-        4,
-        &[id.as_slice(), &epoch, &hash(&content.encode())].concat(),
-    );
-    assert!(authenticated(&reused, CREDENTIAL, "mls-leaf", &content).is_some());
-    assert!(!authorized(&reused, &content.encode(), &epoch));
-    let alice = root_hash(&roots(1));
+    // Reuse of either longer-lived key is invalid, even with a valid credential.
+    for key in [owner.encode(), content.encode()] {
+        let reused = signed(
+            "mls-leaf",
+            4,
+            &[id.as_slice(), &epoch, &hash(&key)].concat(),
+        );
+        assert!(authenticated(&reused, CREDENTIAL, "mls-leaf", &content).is_some());
+        assert!(!authorized(&reused, &key, &epoch));
+    }
+    let alice = identity_id(&owner).0;
     assert_eq!(alice.as_slice(), id);
-    let bob = bob_at_creation(&v).0;
+    let bob = history::bob_at_creation(&v).id;
     let carol = [34; HASH_LEN];
     let members = [alice, bob, carol];
+    let mut admins = [alice, bob];
+    admins.sort();
+    let [selected, other_admin] = admins;
     let can_remove = |roster: &[HashBytes], sender, remove: &[HashBytes]| {
-        let admins = [alice, bob];
-        roster.contains(&sender)
-            && admins.contains(&sender)
-            && remove.iter().all(|i| roster.contains(i))
+        committer(2, &admins, roster) == Some(sender)
+            && !remove.is_empty()
             && !remove.contains(&sender)
-            && admins
+            && remove
                 .iter()
-                .any(|i| roster.contains(i) && !remove.contains(i))
+                .enumerate()
+                .all(|(i, id)| roster.contains(id) && !remove[..i].contains(id))
     };
-    assert!(can_remove(&members, alice, &[carol]));
+    assert!(can_remove(&members, selected, &[carol]));
+    assert!(!can_remove(&members, other_admin, &[carol]));
     assert!(!can_remove(&members, carol, &[bob]));
-    assert!(!can_remove(&members, alice, &[alice, bob]));
+    assert!(!can_remove(&members, selected, &[alice, bob]));
+    assert!(!can_remove(&members, selected, &[carol, carol]));
     // Compare the last byte of each administrator ID too.
-    let mut other = alice;
+    let mut other = selected;
     other[HASH_LEN - 1] ^= 1;
-    assert!(!can_remove(&[other, bob, carol], other, &[carol]));
+    assert!(!can_remove(&[other, other_admin, carol], other, &[carol]));
+}
+
+// Inputs are the authenticated parent snapshot, never reachability or order of arrival.
+fn committer(epoch: u64, admins: &[HashBytes], roster: &[HashBytes]) -> Option<HashBytes> {
+    if !(1..=8).contains(&admins.len()) || !admins.is_sorted_by(|a, b| a < b) {
+        return None;
+    }
+    let present: Vec<_> = admins
+        .iter()
+        .copied()
+        .filter(|id| roster.contains(id))
+        .collect();
+    Some(present[epoch.checked_rem(present.len() as u64)? as usize])
 }
 
 #[test]
-fn batch_binds_request_and_counts_quorum_per_identity() {
-    let v = fixtures();
-    let (bob, bob_head) = bob_at_creation(&v);
-    let mut ordered = [
-        (bytes(&v["identity"]), bytes(&v["heads"][0])),
-        (bob.to_vec(), bob_head.to_vec()),
-    ];
-    ordered.sort();
-    let request = [
-        &[1u8][..],
-        &[35; 32],
-        &2u16.to_be_bytes(),
-        &ordered[0].0,
-        &ordered[1].0,
-    ]
-    .concat();
-    let commitment = hash(&input("batch-request", &request));
-    let mut seen = [0u8; 2];
-    // Five votes for the first ID and four for the second. Repeating operator 2 adds none.
-    for i in [0u8, 1, 2, 3, 4, 5, 6, 2] {
-        let mut body = [commitment.as_slice(), &2u16.to_be_bytes()].concat();
-        for (j, (_, head)) in ordered.iter().enumerate() {
-            if i >= 5 - j as u8 {
-                body.extend_from_slice(&[0; ENTRY]);
-            } else {
-                body.extend_from_slice(&1u64.to_be_bytes());
-                body.extend_from_slice(head);
-            }
-        }
-        let receipt = signed("witness-batch", 40 + i, &body);
-        let key = signing(40 + i);
-        let entries = witness_entries(&request, &receipt, &key).unwrap();
-        let mut changed = request.clone();
-        changed[1] ^= 1;
-        assert!(witness_entries(&changed, &receipt, &key).is_none());
-        let mut swapped = request.clone();
-        swapped[35..].rotate_left(ID_LEN);
-        assert!(witness_entries(&swapped, &receipt, &key).is_none());
-        for (j, entry) in entries.chunks_exact(ENTRY).enumerate() {
-            if entry[..8] == 1u64.to_be_bytes() && entry[8..] == ordered[j].1 {
-                seen[j] |= 1 << i;
-            }
-        }
-    }
-    assert_eq!(seen.map(u8::count_ones), [5, 4]);
+fn committer_rotates_only_with_authenticated_epochs() {
+    let [a, b, c, d] = [1, 2, 3, 4].map(|i| [i; HASH_LEN]);
+    let admins = [a, b, d];
+    assert_eq!(committer(0, &admins, &[b]), Some(b));
+    assert_eq!(committer(1, &admins, &[c, a, b]), Some(b));
+    assert_eq!(committer(1, &admins, &[b, c, a]), Some(b));
+    assert_eq!(committer(2, &admins, &[c, a, b]), Some(a));
+    assert_eq!(committer(2, &admins, &[a, b, c, d]), Some(d));
+    assert_eq!(committer(2, &admins, &[c]), None);
+    assert_eq!(committer(2, &[a, a], &[a]), None);
+    assert_eq!(committer(2, &[b, a], &[a, b]), None);
 }
 
 #[test]
-fn witness_receipts_require_exact_request_and_valid_entries() {
-    let key = signing(40);
-    let request_for = |count: u16| {
-        let mut r = [&[VERSION][..], &[35; 32], &count.to_be_bytes()].concat();
-        for i in 0..count {
-            r.extend_from_slice(&[0; ID_LEN - 2]);
-            r.extend_from_slice(&i.to_be_bytes());
+fn every_active_admin_gets_one_turn_per_cycle() {
+    let admins: [HashBytes; 8] = std::array::from_fn(|i| [i as u8; HASH_LEN]);
+    for mask in 1u16..=255 {
+        let seats: Vec<_> = admins
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, &id)| id)
+            .collect();
+        let mut roster = seats.clone();
+        roster.push([9; HASH_LEN]); // ordinary member
+        roster.reverse();
+        for (i, &expected) in seats.iter().cycle().take(2 * seats.len()).enumerate() {
+            assert_eq!(committer(i as u64, &admins, &roster), Some(expected));
         }
-        r
-    };
-    let request = request_for(256);
-    let receipt = |r: &[u8], count: u16, entries: &[u8]| {
-        let commitment = hash(&input("batch-request", r));
-        signed(
-            "witness-batch",
-            40,
-            &[commitment.as_slice(), &count.to_be_bytes(), entries].concat(),
-        )
-    };
-    let mut entries = vec![0; ENTRY * 256];
-    let full = receipt(&request, 256, &entries);
-    assert_eq!(request.len(), 12_323);
-    assert_eq!(full.len(), 16_855);
-    assert_eq!(7 * full.len(), 117_985);
-    assert_eq!(
-        witness_entries(&request, &full, &key),
-        Some(entries.as_slice())
-    );
-    for cut in [0, 35, full.len() - 1] {
-        assert!(witness_entries(&request, &full[..cut], &key).is_none());
-    }
-    // Even a correctly signed receipt cannot change the count or attach a head
-    // to an abstention. A malformed last entry invalidates the entire receipt.
-    assert!(witness_entries(&request, &receipt(&request, 255, &entries), &key).is_none());
-    let mut duplicate = request.clone();
-    duplicate.copy_within(35..35 + ID_LEN, 35 + ID_LEN);
-    assert!(witness_entries(&duplicate, &receipt(&duplicate, 256, &entries), &key).is_none());
-    *entries.last_mut().unwrap() = 1;
-    assert!(witness_entries(&request, &receipt(&request, 256, &entries), &key).is_none());
-    for count in [0u16, 257] {
-        let invalid = request_for(count);
-        let signed = receipt(&invalid, count, &vec![0; ENTRY * usize::from(count)]);
-        assert!(witness_entries(&invalid, &signed, &key).is_none());
     }
 }
 
 #[test]
-fn group_commit_conflict_requires_roster_reconfirmation() {
-    // Application ordering model only. Assume the MLS provider has verified each proposal.
-    let mut epoch = 7u64;
-    let mut roster = vec!["Alice", "Bob", "Carol"];
-    let draft = (epoch, roster.clone());
-    let mut commit = |parent, next: Vec<&'static str>| {
-        if parent != epoch {
+fn local_journal_allows_only_one_successor_per_parent() {
+    // The provider supplies valid staged changes for the exact parent.
+    let [a, b, c] = [1, 2, 3].map(|i| [i; HASH_LEN]);
+    let admins = [a, b];
+    let members = [a, b, c];
+    let mut stored = None;
+    let mut admit = |sender, parent, item| {
+        if parent != 7 || Some(sender) != committer(parent, &admins, &members) {
             return false;
         }
-        roster = next;
-        epoch += 1;
-        true
+        *stored.get_or_insert(item) == item
     };
-    assert!(commit(7, vec!["Alice", "Bob"]));
-    assert!(!commit(7, vec!["Alice", "Bob", "Carol", "Dana"]));
-    assert_eq!(roster, ["Alice", "Bob"]);
-    assert_ne!(draft, (epoch, roster));
+    assert!(!admit(a, 7, 1));
+    assert!(!admit(c, 7, 1));
+    assert!(!admit(b, 6, 1));
+    assert!(admit(b, 7, 1));
+    assert!(admit(b, 7, 1)); // retry the original ciphertext
+    assert!(!admit(b, 7, 2));
+    assert_eq!(stored, Some(1));
+}
+
+#[test]
+fn direct_package_matches_one_inviter_and_one_welcome() {
+    // The receiver saved this intent before handing off a package privately.
+    let [a, b, c] = [1, 2, 3].map(|i| [i; HASH_LEN]);
+    let package = [9; HASH_LEN];
+    for approve in [false, true] {
+        let mut pending = Some((package, a, [a, b]));
+        let mut join = |reference, inviter, roster, valid: bool, review: Option<bool>| {
+            if !valid || pending != Some((reference, inviter, roster)) {
+                return false;
+            }
+            let Some(accepted) = review else {
+                return false; // still waiting for the local user's decision
+            };
+            pending.take(); // consume on explicit acceptance or refusal
+            accepted
+        };
+        assert!(!join(package, c, [c, b], true, Some(true)));
+        assert!(!join(package, a, [a, c], true, Some(true)));
+        assert!(!join([8; HASH_LEN], a, [a, b], true, Some(true)));
+        assert!(!join(package, a, [a, b], false, Some(true)));
+        assert!(!join(package, a, [a, b], true, None));
+        assert_eq!(join(package, a, [a, b], true, Some(approve)), approve);
+        assert!(!join(package, a, [a, b], true, Some(true)));
+        assert!(pending.is_none());
+    }
+}
+
+#[test]
+fn expansion_invitation_matches_the_agreed_welcome() {
+    let v = fixtures();
+    let invitation = bytes(&v["invitation"]);
+    let parent = context(&v);
+    let mut founders = [parent.sender, history::bob_at_creation(&v).id];
+    founders.sort();
+    let carol = identity_id(&signing(34)).0;
+    let mut roster = [founders[0], founders[1], carol];
+    roster.sort();
+    let author = committer(parent.epoch, &founders, &founders).unwrap();
+    assert_eq!(author, founders[1]);
+
+    // Match only this authenticated, approved invitation and a provider-verified
+    // Welcome. Carol knows the agreed signer but cannot inspect the parent epoch.
+    let matches = |raw: &[u8], group: HashBytes, signer: HashBytes, ids: &[HashBytes]| {
+        if raw.len() != 361 || ids.len() != 3 || !ids.is_sorted_by(|a, b| a < b) {
+            return false;
+        }
+        let (header, body) = raw.split_at(36);
+        let (policy, outcome) = body.split_at(131);
+        header == [&[VERSION, 5][..], &[35; 32], &131u16.to_be_bytes()].concat()
+            && policy[..2] == [VERSION, 0]
+            && policy[34] == 2
+            && policy[35..] == founders.concat()
+            && hash(&input("mls-group", policy)) == group
+            && signer == author
+            && ids == roster
+            && outcome == [signer.as_slice(), &3u16.to_be_bytes(), &ids.concat()].concat()
+    };
+    let approved = |raw: &[u8]| matches(raw, parent.group, author, &roster);
+    assert!(approved(&invitation));
+    assert!(!matches(&invitation, parent.group, founders[0], &roster));
+    assert!(!matches(&invitation, [0; HASH_LEN], author, &roster));
+    assert!(!matches(&invitation, parent.group, author, &founders));
+    for i in 0..invitation.len() {
+        let mut changed = invitation.clone();
+        changed[i] ^= 1;
+        assert!(!approved(&changed));
+    }
+    assert!(!approved(&invitation[..invitation.len() - 1]));
+    let mut trailing = invitation.clone();
+    trailing.push(0);
+    assert!(!approved(&trailing));
+}
+
+#[test]
+fn roster_review_is_scoped_to_one_group_and_checkpoint() {
+    let v = fixtures();
+    let contact = bytes(&v["contact"]);
+    let first = history::replay(&contact[..history::CREATED_END])
+        .unwrap()
+        .pin;
+    let next = history::replay(&contact[..history::ROTATED_END])
+        .unwrap()
+        .pin;
+    let group = [17; HASH_LEN];
+    let other = [18; HASH_LEN];
+    // Personal use (including direct chat and Archive) has no group ID.
+    let reviewed = (Some(group), first);
+    let permits = |scope, checkpoint| reviewed == (scope, checkpoint);
+    assert!(permits(Some(group), first));
+    assert!(!permits(Some(other), first));
+    assert!(!permits(None, first));
+    assert!(!permits(Some(group), next));
 }
 
 // Application policy over MLS-provider-verified events, not an MLS wire decoder.
 // The proposal reference commits to the signed Add, including its exact KeyPackage.
 mod expansion {
-    use super::{HashBytes, HASH_LEN};
+    use super::{committer, HashBytes, HASH_LEN};
     type Root = HashBytes;
     type ProposalRef = [u8; 48]; // SHA-384 for the proposed suite
     const ALICE: Root = [1; HASH_LEN];
@@ -222,7 +274,7 @@ mod expansion {
             || parent.id != add.id
             || parent.epoch != add.epoch
             || !parent.members.contains(&add.proposer)
-            || !parent.members.contains(&commit.author)
+            || committer(parent.epoch, &[ALICE, BOB], &parent.members) != Some(commit.author)
             || add.proposer == commit.author
             || parent.members.contains(&add.entrant)
             || commit.reference != Some(add.reference)
@@ -318,8 +370,22 @@ mod expansion {
                 ..commit
             },
         );
-        assert_eq!(reversed, expand(&direct, add, commit));
-        assert!(reversed.is_some());
+        assert!(reversed.is_none());
+        // The other founder may commit in the following epoch, with a fresh proposal.
+        let next = Audience { epoch: 8, ..direct };
+        assert!(expand(
+            &next,
+            PendingAdd {
+                epoch: 8,
+                proposer: BOB,
+                ..add
+            },
+            Commit {
+                author: ALICE,
+                ..commit
+            }
+        )
+        .is_some());
     }
 
     #[test]

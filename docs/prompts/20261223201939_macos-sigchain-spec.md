@@ -170,3 +170,11 @@ I don't like the idea of a centralized kill switch or requiring users to be onli
 ## Delegated offline migration verification
 
 Monitor the new user-controlled migration commit on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, until all checks finish. Verify the head with gh pr view 176 --json headRefOid,statusCheckRollup. Stay through queued runners. Retry jobs cancelled before they start. Fix any failures within scope without weakening checks, commit and push required fixes, then monitor the new head again. Do not merge or change settings. Report the verified final SHA and each check result. This delegated prompt is already logged.
+
+## Follow-up on single-owner identities and direct exchange
+
+I don't want to deal with multisig witnesses or centralized infrstructure.. remove protocols around that
+
+## Delegated peer exchange verification
+
+Monitor the new single-owner and peer exchange commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 with gh pr view 176 --json headRefOid,statusCheckRollup until all checks finish, including queued runners. Retry jobs canceled before they start. Fix any failures within scope without weakening checks, commit and push required fixes and monitor the new head again. Do not merge or change settings. Report the verified final SHA and each check result. This prompt is already logged.

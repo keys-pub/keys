@@ -1,0 +1,365 @@
+//! Single-owner contact examples. No live lookup or trust decision is made here.
+use super::*;
+use std::collections::BTreeSet;
+
+const OP: usize = 8 + HASH_LEN; // offset in the authenticated body
+const TERMINAL: usize = SIGNED_HEADER + OP + 1 + SIG;
+const INSTALL: usize = TERMINAL + PUBLIC_KEY + 1216;
+const HEADER: usize = SIGNED_HEADER + PUBLIC_KEY;
+const MAX_FRAMES: usize = 1024;
+const MAX_BUNDLE: usize = HEADER + (INSTALL + 2) * (MAX_FRAMES - 1) + 2 + TERMINAL;
+pub(super) const CREATED_END: usize = HEADER + 2 + INSTALL;
+pub(super) const ROTATED_END: usize = CREATED_END + 2 + INSTALL;
+
+// A failed check must never reach the decoder.
+fn receive<T>(
+    frame: &[u8],
+    id: &IdentityId,
+    owner: &Public,
+    decode: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    if !matches!(frame.len(), INSTALL | TERMINAL)
+        || frame[..ID_LEN] != id.0
+        || frame[ID_LEN] != VERSION
+        || identity_id(owner) != *id
+    {
+        return None;
+    }
+    let (prefix, signature) = frame.split_at(frame.len() - SIG);
+    if !verify(owner, "history", prefix, signature) {
+        return None;
+    }
+    Some(decode(&prefix[SIGNED_HEADER..]))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Checkpoint {
+    pub profile: u8,
+    pub id: HashBytes,
+    pub sequence: u64,
+    pub head: HashBytes,
+}
+
+pub(super) struct History<'a> {
+    owner: &'a [u8],
+    prefixes: Vec<&'a [u8]>,
+    pub pin: Checkpoint,
+    pub retired: bool,
+}
+
+// Production code also needs the provider and component checks in the spec.
+// Here we exercise exact framing, authorization, role separation and replay.
+pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
+    if bundle.len() > MAX_BUNDLE {
+        return None;
+    }
+    let (header, mut rest) = bundle.split_at_checked(HEADER)?;
+    let raw = &header[SIGNED_HEADER..];
+    let owner = Public::decode(&raw.try_into().ok()?);
+    let id = identity_id(&owner);
+    if header[..ID_LEN] != id.0 || header[ID_LEN] != VERSION || raw != owner.encode().as_slice() {
+        return None;
+    }
+    let mut state = History {
+        owner: raw,
+        prefixes: Vec::new(),
+        pin: Checkpoint {
+            profile: VERSION,
+            id: id.0,
+            sequence: 0,
+            head: id.0,
+        },
+        retired: false,
+    };
+    let mut used = BTreeSet::from([raw]);
+    while !rest.is_empty() {
+        if state.retired || state.prefixes.len() == MAX_FRAMES {
+            return None;
+        }
+        let (size, suffix) = rest.split_at_checked(2)?;
+        let (frame, tail) =
+            suffix.split_at_checked(u16::from_be_bytes(size.try_into().ok()?) as usize)?;
+        let next = state.pin.sequence.checked_add(1)?;
+        let op = receive(frame, &id, &owner, |body| {
+            (body[..8] == next.to_be_bytes() && body[8..OP] == state.pin.head).then_some(body[OP])
+        })??;
+        let prefix = &frame[..frame.len() - SIG];
+        let arg = &prefix[SIGNED_HEADER + OP + 1..];
+        match op {
+            1 | 2
+                if (next == 1) == (op == 1)
+                    && next < MAX_FRAMES as u64
+                    && frame.len() == INSTALL =>
+            {
+                let (content, archive) = arg.split_at(PUBLIC_KEY);
+                let (ml_kem, x25519) = archive.split_at(1184);
+                if !used.insert(content) || !used.insert(ml_kem) || !used.insert(x25519) {
+                    return None;
+                }
+            }
+            3 if next > 1 && arg.is_empty() => state.retired = true,
+            _ => return None,
+        }
+        state.prefixes.push(prefix);
+        state.pin.sequence = next;
+        state.pin.head = hash(&input("head", prefix));
+        rest = tail;
+    }
+    (!state.prefixes.is_empty()).then_some(state)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Unrelated,
+    Identical,
+    Older,
+    ReviewRotation,
+    Retire,
+    Conflict,
+}
+
+fn compare(saved: &History, incoming: &History) -> Change {
+    if saved.owner != incoming.owner || saved.pin.id != incoming.pin.id {
+        return Change::Unrelated;
+    }
+    if saved.prefixes == incoming.prefixes {
+        Change::Identical
+    } else if saved.prefixes.starts_with(&incoming.prefixes) {
+        Change::Older
+    } else if !incoming.prefixes.starts_with(&saved.prefixes) || saved.retired {
+        Change::Conflict
+    } else if incoming.retired {
+        Change::Retire
+    } else {
+        Change::ReviewRotation
+    }
+}
+
+#[test]
+fn one_owner_creates_rotates_and_retires() {
+    let v = fixtures();
+    let bundle = bytes(&v["contact"]);
+    assert_eq!((INSTALL, TERMINAL, MAX_BUNDLE), (5054, 2526, 5176177));
+    assert_eq!(
+        (CREATED_END, ROTATED_END, bundle.len()),
+        (6417, 11473, 14001)
+    );
+    let first = replay(&bundle[..CREATED_END]).unwrap();
+    let second = replay(&bundle[..ROTATED_END]).unwrap();
+    let last = replay(&bundle).unwrap();
+    assert_eq!(first.owner, signing(1).encode().as_slice());
+    assert_eq!(first.pin.id.as_slice(), bytes(&v["identity"]));
+    assert_eq!(last.pin.id, first.pin.id);
+    for (i, state) in [&first, &second, &last].iter().enumerate() {
+        let frame = bytes(&v["history"][i]);
+        assert_eq!(state.prefixes[i], &frame[..frame.len() - SIG]);
+        assert_eq!(state.pin.head.as_slice(), bytes(&v["heads"][i]));
+        assert_eq!(state.pin.sequence, (i + 1) as u64);
+        assert_eq!(state.retired, i == 2);
+    }
+    for (i, seed) in [(0, 4), (1, 19)] {
+        assert_eq!(last.prefixes[i][SIGNED_HEADER + OP + 1..], working(seed));
+    }
+    assert_eq!(compare(&first, &second), Change::ReviewRotation);
+    assert_eq!(compare(&second, &first), Change::Older);
+    assert_eq!(compare(&first, &last), Change::Retire);
+    assert_eq!(compare(&last, &second), Change::Older);
+    assert_eq!(compare(&last, &last), Change::Identical);
+}
+
+fn append(bundle: &[u8], frame: &[u8]) -> Vec<u8> {
+    [bundle, &(frame.len() as u16).to_be_bytes(), frame].concat()
+}
+
+fn bob_bundle(v: &Value) -> Vec<u8> {
+    let owner = signing(14);
+    let header = [
+        identity_id(&owner).0.as_slice(),
+        &[VERSION],
+        owner.encode().as_slice(),
+    ]
+    .concat();
+    append(&header, &bytes(&v["bobCreate"]))
+}
+
+pub(super) fn bob_at_creation(v: &Value) -> Checkpoint {
+    let raw = bob_bundle(v);
+    let bob = replay(&raw).unwrap();
+    assert_eq!(bob.pin.sequence, 1);
+    assert_eq!(bob.prefixes[0][SIGNED_HEADER + OP + 1..], working(17));
+    bob.pin
+}
+
+#[test]
+fn a_valid_unrelated_contact_cannot_freeze_a_pin() {
+    let v = fixtures();
+    let first = bytes(&v["contact"]);
+    let alice = replay(&first[..CREATED_END]).unwrap();
+    let other = bob_bundle(&v);
+    let bob = replay(&other).unwrap();
+    assert_eq!(compare(&alice, &bob), Change::Unrelated);
+    let mut mismatched = other;
+    mismatched[..ID_LEN].copy_from_slice(&alice.pin.id);
+    assert!(replay(&mismatched).is_none());
+}
+
+#[test]
+fn reject_before_decoding() {
+    let v = fixtures();
+    let owner = signing(1);
+    let id = identity_id(&owner);
+    let frame = bytes(&v["history"][0]);
+    let reject = |f: &[u8]| {
+        assert_eq!(
+            receive(f, &id, &owner, |_| panic!("unverified body")),
+            None::<()>
+        )
+    };
+    for size in [0, ID_LEN, SIGNED_HEADER, TERMINAL, frame.len() - 1] {
+        reject(&frame[..size]);
+    }
+    for i in [
+        0,
+        ID_LEN - 1,
+        ID_LEN,
+        SIGNED_HEADER,
+        SIGNED_HEADER + 8,
+        SIGNED_HEADER + OP,
+        SIGNED_HEADER + OP + 1,
+        frame.len() - SIG - 1,
+        frame.len() - 1,
+    ] {
+        let mut bad = frame.clone();
+        bad[i] ^= 1;
+        reject(&bad);
+    }
+    let prefix = &frame[..frame.len() - SIG];
+    let wrong_key = sign_test(4, "history", prefix);
+    reject(&wrong_key);
+    // A valid signature by the supplied key is insufficient if its ID differs.
+    assert_eq!(
+        receive(&wrong_key, &id, &signing(4), |_| panic!("wrong owner")),
+        None::<()>
+    );
+    reject(&sign_test(1, "content", prefix));
+    let mut extra = frame.clone();
+    extra.extend_from_slice(&frame[prefix.len()..]);
+    reject(&extra);
+}
+
+#[test]
+fn no_partial_import_on_bad_framing_or_signature() {
+    let good = bytes(&fixtures()["contact"]);
+    for n in [
+        0,
+        ID_LEN,
+        HEADER,
+        HEADER + 1,
+        CREATED_END - 1,
+        CREATED_END + 1,
+        ROTATED_END - 1,
+        good.len() - 1,
+    ] {
+        assert!(replay(&good[..n]).is_none());
+    }
+    for i in [
+        ID_LEN - 1,
+        ID_LEN,
+        HEADER - 1,
+        HEADER,
+        CREATED_END - 1,
+        CREATED_END,
+        ROTATED_END,
+        good.len() - 1,
+    ] {
+        let mut bad = good.clone();
+        bad[i] ^= 1;
+        assert!(replay(&bad).is_none());
+    }
+    let mut extra = good;
+    extra.push(0);
+    assert!(replay(&extra).is_none());
+}
+
+#[test]
+fn valid_signature_alone_does_not_authorize_a_transition() {
+    let v = fixtures();
+    let bundle = bytes(&v["contact"]);
+    let base = &bundle[..CREATED_END];
+    let pin = replay(base).unwrap().pin;
+    let frame = |seq: u64, prev: HashBytes, op: u8, args: &[u8]| {
+        let p = [
+            pin.id.as_slice(),
+            &[VERSION],
+            &seq.to_be_bytes(),
+            &prev,
+            &[op],
+            args,
+        ]
+        .concat();
+        sign_test(1, "history", &p)
+    };
+    let keys = working(19);
+    let mut wrong = pin.id;
+    wrong[HASH_LEN - 1] ^= 1;
+    for f in [
+        frame(1, wrong, 1, &keys),
+        frame(1, [0; HASH_LEN], 1, &keys),
+        frame(1, pin.id, 2, &keys),
+        frame(1, pin.id, 3, &[]),
+        frame(1, pin.id, 1, &[]),
+    ] {
+        assert!(replay(&append(&bundle[..HEADER], &f)).is_none());
+    }
+    for f in [
+        frame(2, pin.head, 1, &keys),
+        frame(2, pin.head, 4, &keys),
+        frame(2, pin.head, 3, &keys),
+        frame(2, pin.head, 2, &[]),
+        frame(3, pin.head, 2, &keys),
+        frame(2, pin.id, 2, &keys),
+        frame(2, pin.head, 2, &working(1)),
+    ] {
+        assert!(replay(&append(base, &f)).is_none());
+    }
+    for range in [
+        0..PUBLIC_KEY,
+        PUBLIC_KEY..PUBLIC_KEY + 1184,
+        PUBLIC_KEY + 1184..keys.len(),
+    ] {
+        let mut reused = keys.clone();
+        reused[range.clone()].copy_from_slice(&working(4)[range]);
+        assert!(replay(&append(base, &frame(2, pin.head, 2, &reused))).is_none());
+    }
+    let retired = replay(&bundle).unwrap();
+    assert!(replay(&append(
+        &bundle,
+        &frame(4, retired.pin.head, 2, &working(7))
+    ))
+    .is_none());
+}
+
+#[test]
+fn identical_prefix_is_idempotent_and_a_longer_fork_is_not_an_update() {
+    let bundle = bytes(&fixtures()["contact"]);
+    let first = &bundle[..CREATED_END];
+    let second = replay(&bundle[..ROTATED_END]).unwrap();
+    let prefix = second.prefixes[1];
+    let retry = append(first, &sign_test(1, "history", prefix));
+    assert_eq!(
+        compare(&second, &replay(&retry).unwrap()),
+        Change::Identical
+    );
+    let mut changed = prefix.to_vec();
+    changed[SIGNED_HEADER + OP + 1..].copy_from_slice(&working(7));
+    let other = append(first, &sign_test(1, "history", &changed));
+    let fork = replay(&other).unwrap();
+    assert_eq!(compare(&second, &fork), Change::Conflict);
+    let mut end = replay(&bundle).unwrap().prefixes[2].to_vec();
+    end[SIGNED_HEADER + 8..SIGNED_HEADER + OP].copy_from_slice(&fork.pin.head);
+    let longer = append(&other, &sign_test(1, "history", &end));
+    assert_eq!(
+        compare(&second, &replay(&longer).unwrap()),
+        Change::Conflict
+    );
+}
