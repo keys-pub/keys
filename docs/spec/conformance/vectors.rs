@@ -17,6 +17,7 @@ use sha2::{Digest, Sha384};
 
 mod chat;
 mod history;
+mod ordering;
 mod transition;
 
 type Public = VerifyingKey<MlDsa44>;

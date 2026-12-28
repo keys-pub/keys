@@ -15,7 +15,7 @@ Use a Swift toolchain with the macOS 26 SDK or later. Put [OpenSSL 3.5 or later]
 ```sh
 cd docs/spec/conformance
 tmp=$(mktemp -d)
-cp Cargo.toml Cargo.lock vectors.rs history.rs chat.rs transition.rs "$tmp/"
+cp Cargo.toml Cargo.lock vectors.rs history.rs chat.rs ordering.rs transition.rs "$tmp/"
 swift fixtures.swift > "$tmp/vectors.json" &&
   cargo test --locked --manifest-path "$tmp/Cargo.toml"
 ```
@@ -61,7 +61,7 @@ These examples use Alice's first working epoch, before the later rotation and re
 | --- | ---: | --- |
 | `bobCreate` | 5,054 | Bob's creation frame signed by his owner key |
 | `credential` | 2,613 | Alice's content key authorizes a separate ML-DSA-44 leaf key inside an MLS BasicCredential. |
-| `invitation` | 361 | A type `05` [group invitation](../groups.md#content-and-limits) for Carol. At epoch 7 the lower founding ID invites her through a separate direct chat. The higher ID will sign the GroupInfo. |
+| `invitation` | 361 | A type `05` [group invitation](../groups.md#content-and-limits) for Carol. In this example the lower founding ID invites her privately and names the higher ID as the expected GroupInfo signer. Either role assignment is allowed. |
 | `detached` | 3,982 | Alice signs the exact text in standalone mode. |
 | `attachment`, `blob` | 130 and 29 | Payload and encrypted object for her message in the two-person conversation at epoch 7 |
 | `boundaries` | Four 130-byte descriptors | Each file contains `0xA5` repeated 0, 1,048,575, 1,048,576 or 1,048,577 times. Rust reproduces the ciphertext and checks its digest. |
@@ -84,9 +84,11 @@ The raw X-Wing test seeds above represent serialized private keys. A separate te
 
 ## Conversations
 
-The [chat tests](chat.rs) model policy after MLS provider verification. The invitation example checks the exact policy, sorted roster and expected signer against the proposed expansion. They check one-time use even on refusal, group-specific review, administrator selection for every nonempty subset of eight administrators, one recorded successor per parent, exact Add references, a distinct founder for the expansion Commit, invalidation of old drafts, and the join history boundary. A group that shrinks to two stays a group.
+The [chat tests](chat.rs) model policy after MLS provider verification. They cover role permissions, invitation consent, single-use packages, either founder proposing expansion, the exact Add reference, invalidation of old drafts and the join history boundary. A group that shrinks to two stays a group.
 
-The fixtures do not implement MLS or a network. In particular, the simulated invitations, journal and roster transitions cannot establish interoperability, peer delivery, crash safety or convergence after a partition.
+The [ordering model](ordering.rs) exercises [concurrent changes](../groups.md#concurrent-group-changes) with simulated local arrival times. It checks administrator eligibility across all 255 nonempty subsets of eight administrators, a silent administrator, conflicting changes in different orders, duplicate input and suppression of losing Welcomes. It also demonstrates a split when two peers receive different candidates and checks that a known split stays frozen after comparison. The local timer cannot guarantee agreement.
+
+The fixtures do not implement MLS, a network or durable storage. Candidate validity and completeness are inputs. Testing selection alone cannot establish interoperability, agreement during a partition, peer delivery, crash safety or erasure.
 
 ## Additional release tests
 
@@ -96,5 +98,5 @@ The fixtures do not implement MLS or a network. In particular, the simulated inv
 | [Migration](../transitions.md#required-rehearsal-before-release) | Rehearse real independent profiles, an unavailable old provider, offline replacement, trusted software installation and stale backup refusal. |
 | Signing providers | Validate the required generator strength, hedged signing and failure on unavailable entropy. Test seeds and deterministic Rust signatures cover encoding and verification only. |
 | [Files](../messages.md) | Check up to 32 recipients, multi-chunk files, signed length boundaries, duplicate slots, wrong audience, missing blobs, expiry, interruption and key deletion. |
-| [MLS](../groups.md) | Run two interoperating implementations. Test direct package reuse, group expansion, reordered deliveries, partitions, absent committers, crashes, fork detection and recovery, credential changes and the proposed 256-member limit. |
+| [MLS](../groups.md) | Run two interoperating implementations. Test direct package reuse, group expansion, reordered deliveries, partitions, unavailable administrators, simultaneous changes, crashes, fork detection and recovery, credential changes and the proposed 256-member limit. |
 | [macOS](../macos.md) | Exercise clean offline first use, peer and file handoff, owner recovery, comparison UI, interrupted sends, full queues, clipboard expiry, locking and restore. |

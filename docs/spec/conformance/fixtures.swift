@@ -131,7 +131,7 @@ let founders = [alice, bob].sorted { $0.lexicographicallyPrecedes($1) }
 let policy = Data([1, 0]) + seed(22) + Data([2]) + founders[0] + founders[1]
 let group = hash(domain("mls-group") + policy)
 
-// At epoch seven the first founder invites Carol privately. The second will commit.
+// In this example the first founder invites Carol and names the second as committer.
 let carol = try identity(TestSigner(34))
 let roster = (founders + [carol]).sorted { $0.lexicographicallyPrecedes($1) }
 var invitation = Data([1, 5]) + seed(35) + shortNumber(policy.count) + policy

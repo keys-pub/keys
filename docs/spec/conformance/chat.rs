@@ -46,9 +46,8 @@ fn mls_leaf_authority_and_roster_policy() {
     let members = [alice, bob, carol];
     let mut admins = [alice, bob];
     admins.sort();
-    let [selected, other_admin] = admins;
     let can_remove = |roster: &[HashBytes], sender, remove: &[HashBytes]| {
-        committer(2, &admins, roster) == Some(sender)
+        ordering::can_commit(&admins, roster, sender)
             && !remove.is_empty()
             && !remove.contains(&sender)
             && remove
@@ -56,83 +55,17 @@ fn mls_leaf_authority_and_roster_policy() {
                 .enumerate()
                 .all(|(i, id)| roster.contains(id) && !remove[..i].contains(id))
     };
-    assert!(can_remove(&members, selected, &[carol]));
-    assert!(!can_remove(&members, other_admin, &[carol]));
+    assert!(can_remove(&members, alice, &[carol]));
+    assert!(can_remove(&members, bob, &[carol]));
+    assert!(can_remove(&members, bob, &[alice]));
+    assert!(!can_remove(&[bob, carol], alice, &[carol]));
     assert!(!can_remove(&members, carol, &[bob]));
-    assert!(!can_remove(&members, selected, &[alice, bob]));
-    assert!(!can_remove(&members, selected, &[carol, carol]));
+    assert!(!can_remove(&members, alice, &[alice, bob]));
+    assert!(!can_remove(&members, alice, &[carol, carol]));
     // Compare the last byte of each administrator ID too.
-    let mut other = selected;
+    let mut other = alice;
     other[HASH_LEN - 1] ^= 1;
-    assert!(!can_remove(&[other, other_admin, carol], other, &[carol]));
-}
-
-// Inputs are the authenticated parent snapshot, never reachability or order of arrival.
-fn committer(epoch: u64, admins: &[HashBytes], roster: &[HashBytes]) -> Option<HashBytes> {
-    if !(1..=8).contains(&admins.len()) || !admins.is_sorted_by(|a, b| a < b) {
-        return None;
-    }
-    let present: Vec<_> = admins
-        .iter()
-        .copied()
-        .filter(|id| roster.contains(id))
-        .collect();
-    Some(present[epoch.checked_rem(present.len() as u64)? as usize])
-}
-
-#[test]
-fn committer_rotates_only_with_authenticated_epochs() {
-    let [a, b, c, d] = [1, 2, 3, 4].map(|i| [i; HASH_LEN]);
-    let admins = [a, b, d];
-    assert_eq!(committer(0, &admins, &[b]), Some(b));
-    assert_eq!(committer(1, &admins, &[c, a, b]), Some(b));
-    assert_eq!(committer(1, &admins, &[b, c, a]), Some(b));
-    assert_eq!(committer(2, &admins, &[c, a, b]), Some(a));
-    assert_eq!(committer(2, &admins, &[a, b, c, d]), Some(d));
-    assert_eq!(committer(2, &admins, &[c]), None);
-    assert_eq!(committer(2, &[a, a], &[a]), None);
-    assert_eq!(committer(2, &[b, a], &[a, b]), None);
-}
-
-#[test]
-fn every_active_admin_gets_one_turn_per_cycle() {
-    let admins: [HashBytes; 8] = std::array::from_fn(|i| [i as u8; HASH_LEN]);
-    for mask in 1u16..=255 {
-        let seats: Vec<_> = admins
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| mask & (1 << i) != 0)
-            .map(|(_, &id)| id)
-            .collect();
-        let mut roster = seats.clone();
-        roster.push([9; HASH_LEN]); // ordinary member
-        roster.reverse();
-        for (i, &expected) in seats.iter().cycle().take(2 * seats.len()).enumerate() {
-            assert_eq!(committer(i as u64, &admins, &roster), Some(expected));
-        }
-    }
-}
-
-#[test]
-fn local_journal_allows_only_one_successor_per_parent() {
-    // The provider supplies valid staged changes for the exact parent.
-    let [a, b, c] = [1, 2, 3].map(|i| [i; HASH_LEN]);
-    let admins = [a, b];
-    let members = [a, b, c];
-    let mut stored = None;
-    let mut admit = |sender, parent, item| {
-        if parent != 7 || Some(sender) != committer(parent, &admins, &members) {
-            return false;
-        }
-        *stored.get_or_insert(item) == item
-    };
-    assert!(!admit(a, 7, 1));
-    assert!(!admit(c, 7, 1));
-    assert!(!admit(b, 6, 1));
-    assert!(admit(b, 7, 1));
-    assert!(admit(b, 7, 1)); // retry the original ciphertext
-    assert!(!admit(b, 7, 2));
-    assert_eq!(stored, Some(1));
+    assert!(!can_remove(&[other, bob, carol], other, &[carol]));
 }
 
 #[test]
@@ -173,8 +106,8 @@ fn expansion_invitation_matches_the_agreed_welcome() {
     let carol = identity_id(&signing(34)).0;
     let mut roster = [founders[0], founders[1], carol];
     roster.sort();
-    let author = committer(parent.epoch, &founders, &founders).unwrap();
-    assert_eq!(author, founders[1]);
+    // The invitation names a specific signer regardless of the parent epoch.
+    let author = founders[1];
 
     // Match only this authenticated, approved invitation and a provider-verified
     // Welcome. Carol knows the agreed signer but cannot inspect the parent epoch.
@@ -233,7 +166,7 @@ fn roster_review_is_scoped_to_one_group_and_checkpoint() {
 // Application policy over MLS-provider-verified events, not an MLS wire decoder.
 // The proposal reference commits to the signed Add, including its exact KeyPackage.
 mod expansion {
-    use super::{committer, HashBytes, HASH_LEN};
+    use super::{HashBytes, HASH_LEN};
     type Root = HashBytes;
     type ProposalRef = [u8; 48]; // SHA-384 for the proposed suite
     const ALICE: Root = [1; HASH_LEN];
@@ -274,7 +207,7 @@ mod expansion {
             || parent.id != add.id
             || parent.epoch != add.epoch
             || !parent.members.contains(&add.proposer)
-            || committer(parent.epoch, &[ALICE, BOB], &parent.members) != Some(commit.author)
+            || !parent.members.contains(&commit.author)
             || add.proposer == commit.author
             || parent.members.contains(&add.entrant)
             || commit.reference != Some(add.reference)
@@ -370,8 +303,9 @@ mod expansion {
                 ..commit
             },
         );
-        assert!(reversed.is_none());
-        // The other founder may commit in the following epoch, with a fresh proposal.
+        // Either pair of roles works at the same epoch. Each is a separate scenario.
+        assert!(reversed.is_some());
+        // A fresh proposal is necessary after any epoch change.
         let next = Audience { epoch: 8, ..direct };
         assert!(expand(
             &next,

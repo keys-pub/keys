@@ -9,7 +9,7 @@ Alice wants to send Bob a file. They exchange signed contacts and compare the ID
 | [One owner](history.md#1-identity-and-authority) | Rotate working keys without changing the ID. Keep the owner secret offline if desired. | Anyone with that secret can sign changes. Suspected compromise requires a new identity. |
 | [Contact files](history.md#4-contact-exchange) | Verify and compare complete histories offline. Names stay local. | No global search or assurance that a newer update was delivered. |
 | [Independent migration](transitions.md) | A new pin can be verified without using the old algorithm. | Every contact has to compare again. A disconnected user can miss a warning indefinitely. |
-| [MLS for conversations](groups.md) | One protocol for two people and larger groups, with one encrypted message per send. | The sender delivers copies. A missing committer can delay group changes. |
+| [MLS for conversations](groups.md) | One protocol for two people and larger groups, with one encrypted message per send. | Any current admin can act. Peers that see different changes can split. |
 | [Send a file](messages.md#mls-attachments) | Give the current roster the file key inside MLS and transfer one encrypted blob. | The recipient needs the message and the blob before expiry. |
 | [Export an archive](messages.md#archive-envelope) | A portable encrypted file reopens with the original Archive secret, independent of chat state. | Deliberately lacks forward secrecy. |
 
@@ -22,6 +22,8 @@ Alice wants to send Bob a file. They exchange signed contacts and compare the ID
 ## Conversations
 
 A direct chat is an MLS group with two peers and stricter membership rules. [Adding a third person](groups.md#expanding-a-direct-chat) requires consent from both original participants through a normal MLS proposal and Commit. They are separate actions by distinct people. The newcomer gets no earlier conversation or file keys. Starting a separate group preserves a private thread. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) as well would require a second chat implementation and a protocol switch during expansion.
+
+**Changing membership.** If Alice is asleep, Bob can still add or remove someone provided he is also an administrator. Only [simultaneous changes](groups.md#concurrent-group-changes) need a tie-break. There is no scheduled turn. With no administrator available, group membership waits. Disconnected peers can accept different successors. On a confirmed split, stop sending and start a new group after reviewing its members.
 
 Peers exchange one-time KeyPackages directly. An unused package enables a first message to be prepared for an offline contact. Each participant stores outgoing ciphertext locally and can hand it off later. Delivery requires a path to the recipient. See [peer exchange](groups.md#ordering-and-offline-delivery) and the [native Swift app with Rust core](macos.md).
 
@@ -63,4 +65,4 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 
 ## Release gates
 
-Require [migration rehearsals](transitions.md#required-rehearsal-before-release), independent security review, a second history implementation, two interoperable MLS providers, provider validation, fuzzing, key custody and restore drills, peer partition tests and a reviewed erasure design. Test the [application's commit rule](groups.md#one-committer-per-epoch) independently of the cryptographic provider. Track NIST errata and draft changes before publication. The [cross-language fixtures](conformance/README.md) alone cannot validate the composition or establish production readiness.
+Require [migration rehearsals](transitions.md#required-rehearsal-before-release), independent security review, a second history implementation, two interoperable MLS providers, provider validation, fuzzing, key custody and restore drills, peer partition tests and a reviewed erasure design. Test the [application's commit rule](groups.md#choosing-one-successor) independently of the cryptographic provider. Track NIST errata and draft changes before publication. The [cross-language fixtures](conformance/README.md) alone cannot validate the composition or establish production readiness.
