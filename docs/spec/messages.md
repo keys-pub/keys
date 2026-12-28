@@ -4,7 +4,7 @@
 
 **Export an archive** creates an independently decryptable object for selected keys, including verified local-only contacts. It can travel outside Keys and be reopened. Never create a durable copy as part of a send or fall back to export on delivery failure. Standalone signatures remain available for text and files.
 
-[Profile status](transitions.md#existing-files-and-signatures) governs both formats and standalone signatures. Recheck immediately before releasing a result. A profile change cancels pending sends. Saved ciphertext and signatures retain their original profile forever.
+[Local policy](transitions.md#local-policy) governs both formats and standalone signatures. Recheck immediately before releasing a result. Blocking a profile cancels its pending sends. Local-only signing and archive operations require no periodic connection. Public signing and encryption still need [current identity evidence](witnesses.md#freshness-and-replay). Saved ciphertext and signatures retain their original profile forever.
 
 ## Suite
 
@@ -115,7 +115,7 @@ For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted paylo
 
 ## Opening an archive
 
-Opening is read-only and repeatable under a trusted profile. A stale status permits explicit historical recovery. After a stop use only the [reviewed recovery path](transitions.md#existing-files-and-signatures). After rotation, allow an explicitly retained historical archive private key for decryption only. The replacement key and identity recovery alone cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
+Opening is read-only and repeatable under a trusted profile. Time offline does not affect opening. For a blocked profile use only the [reviewed recovery path](transitions.md#existing-files-and-signatures). After rotation, allow an explicitly retained historical archive private key for decryption only. The replacement key and identity recovery alone cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
 
 1. Inspect only fixed routing fields, bounded slots and ciphertext boundaries before authentication. Require exact magic, version, allowed flags, count and length bounds. Accept only `15 + 1168*count + n + 16*q` bytes. No trailing objects.
 2. Try every declared slot with one selected private key and require exactly one success. Use the fixed suite and `HPKE.OpenBase(enc, secret, info[i], A, ct)` with the received A and the slot's actual index. Require a 32-byte C. Never expose per-slot failures. HPKE Base alone gives no sender identity.

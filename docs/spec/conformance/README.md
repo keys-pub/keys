@@ -36,7 +36,8 @@ Each decimal value n below means 32 repetitions of byte n, except that simulated
 | 21, 22, 23 | Witness challenge, direct group policy randomness and attachment message ID |
 | 24–27 | Boundary example message IDs in order of increasing file size |
 | 33, 34, 35, 40–46 | ML-DSA-44 leaf seed, simulated third root hash, batch challenge and seven witness test signer seeds |
-| 50–52, 53–55 | Release custodians and test destination administrators, sorted separately |
+| 53–55 | Test destination administrators |
+| 56–58, 59–60, 61–62 | Local contact administrators, original content and Archive keys, then replacement content and Archive keys |
 
 Both IDs contain the complete digest. Use the prefix for the expected role.
 
@@ -64,18 +65,21 @@ The Rust suite constructs each possible pair of recovery approvals, checks that 
 
 ## Profile transitions
 
-The [transition checks](transition.rs) use an independent Swift and OpenSSL writer for both [release status](../transitions.md#independent-status-record) and a [planned move](../transitions.md#planned-move-while-both-profiles-are-trustworthy). Stored pairs select slots 0 and 1 in the sorted set. Rust also exercises both other valid pairs. Only the status examples use the separate release keys.
+The [transition checks](transition.rs) cover [independent local replacement](../transitions.md#offline-replacement) and a [planned public move](../transitions.md#planned-move-while-both-profiles-are-trustworthy). Only the public move has a special wire record. The Swift and OpenSSL examples use slots 0 and 1 for each pair.
 
 | Example | Bytes | Expected result |
 | --- | ---: | --- |
-| `scheduled` | 4,875 | Serial 7 issued at 1,800,000,000. Migrate only after 86,400 seconds and stop after 172,800 seconds, including equality. |
-| `emergency` | 4,875 | Serial 8 issued 3,600 seconds later. Both deadlines zero. Stop even without a trusted clock. |
+| `localContact` | 18,890 | A [local contact](../macos.md#manage-identities-and-rotate-keys) with a 3,936-byte descriptor and two 7,475-byte frames, each with a two-byte length. Creation followed by a working-key rotation. |
 | `move` | 8,884 | Bob's second frame. Opcode 08, target byte FE, exact 3,936-byte destination descriptor. His first head is the predecessor. |
 | `testApprovals` | 4,840 | Two destination signatures over `acceptInput` using test slots 0 and 1. Bob's initial descriptor and exact 4,044-byte Move prefix are covered. |
 
-The tests authenticate status with preinstalled raw keys and disable the app's SHA-384 helper for the emergency stop. A pending send loses approval if the policy changes. Even a delayed conflict between earlier records causes a pause and retains the earliest stop time. They reject changed fields, duplicated approvals, wrong roles and unsupported formats. They exercise deadline equality, withheld renewals, clock rollback, conflicting or replayed records and the difference between terminal retirement and an accepted link. A changed destination or mask cannot reuse the prior acceptance. After recovery the current administrators approve the move, while the destination must still bind the original pinned descriptor.
+The first 11,413 bytes of `localContact` are a valid earlier export. Rust verifies both bundles and checks that only the complete one matches the owner's updated display. They share the same ID. Their respective history heads are `JUsiWie2YAg43ARSiRf4TSfCFwHnsaOnV9FAY91_pCi8vU1EhtllqUUyqaj_5vIH` and `mu3-dlu_HYC47NZtvCSw-UGxviLrw2uZC_Y4ibQ7jYiWzTmj2CE53zbUmSrVqo5V` in unpadded Base64url. The fixture reader recognizes these two histories only.
 
-FE and its two ML-DSA-44 approvals are **test inputs only**. They model the destination verifier's output without implementing a successor protocol. Checkpoint evidence, time and local confirmation are supplied to the model. Production must separately verify both live histories, secure the updater and persist rollback protection. No real migration is enabled.
+Rust disables the old application hash during a local block and direct replacement. Local policy has no time or network input. A block on one device leaves the other device and unrelated profiles alone. An earlier confirmation remains invalid even after explicit resumption. Direct comparison requires the exact destination profile, ID, sequence and head. Refuse missing confirmation, stale checkpoints, an approval for another entry, a repeated migration and attempts to turn a public contact into a local one.
+
+Public checks distinguish terminal retirement from accepting a link. An untrusted source cannot introduce a replacement. A blocked or unsupported destination cannot inherit trust. A later local block suspends dependent pins across multiple moves. Independent comparison limits how far that suspension propagates. A changed destination or mask invalidates the prior acceptance. After recovery the current administrators approve the move, while the destination must still bind the original pinned descriptor.
+
+FE and its two ML-DSA-44 approvals are **test inputs only**. The local example takes the successor reader's verified checkpoint and the independently observed display as inputs. The public example takes verified checkpoint evidence and local confirmation as inputs. Production must implement and review the successor, both history checks, comparison UI, software installation and rollback protection separately.
 
 ## Shared HPKE suite
 
@@ -97,7 +101,7 @@ The fixtures cover selected bytes and quorum arithmetic. The following require a
 
 | Area | Required behavior |
 | --- | --- |
-| [Profile replacement](../transitions.md#required-rehearsal-before-release) | Test an independently implemented successor and rollback-protected storage. Stop during a send, a Move and a restore. Simulate compromised distribution and an offline client. Test old file recovery in isolation. |
+| [Profile replacement](../transitions.md#required-rehearsal-before-release) | Test an independently implemented successor and rollback-protected storage. Set up and replace a local identity on disconnected devices. Verify no network requests or elapsed-time lockout. Block during a send, a Move and a restore. Simulate compromised distribution and test old file recovery in isolation. |
 | Signing providers | Verify that each production key generator meets the 192-bit strength requirement for ML-DSA-44. Test that random source failures stop key generation and hedged signing. Public seeds and deterministic Rust test signatures exercise encoding and verification only. |
 | [History](../history.md) | Reject correctly signed invalid transitions, repeated key components, wrong predecessor, stale approvals and events after retirement. Preserve the prior checkpoint on failure. |
 | [Witnesses](../witnesses.md) | Continue with the directory and two operators down. Block with three operators down. Reject duplicate votes, expired receipts and rollback. Relay partial writes after a crash and freeze on a verified fork. |

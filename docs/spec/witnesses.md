@@ -10,7 +10,6 @@ Use authenticated HTTPS with no redirects or credentials, identity content encod
 
 | Request | Response |
 | --- | --- |
-| `GET /protocol/1/status` | 200 with one 4,875-byte [profile status](transitions.md#independent-status-record) signed by release custodians. No lookup ID, credentials or witness signature. |
 | `GET /protocol/1/history/I/roots` | 200 with exactly the 3,936-byte initial descriptor. Recompute I and check the full root against any pin. |
 | `GET /protocol/1/history/I/N` | 200 with one [frame](history.md), at most 16,384 bytes. Check ID and position against path. |
 | `PUT /protocol/1/history/I/N` | For N=1 send the descriptor followed by one frame, otherwise one frame. Verify, then append atomically against durable state. Return 201 on creation, 200 for a verified identical prefix at the same position, 409 on conflict or gap, 400 for invalid data and 413 for excess length. |
@@ -41,7 +40,7 @@ Use the same domains for count 1. A request is exactly `35 + 48*count` bytes. Ea
 
 ## Freshness and replay
 
-Enforce [profile status](transitions.md#three-operational-states-and-a-pause) independently. A witness vote cannot reactivate a profile. During migration only, allow publication of `04` or `08` and verification of existing histories. When paused or stopped, issue no receipts and accept no appends. Keep the public status endpoint available.
+Witnesses attest to **particular public histories** on demand. They cannot change a client's [local policy](transitions.md#local-policy), appoint a successor or authorize a new pin. A public Move follows the same append and freshness rules as any other terminal event. An operator that distrusts a profile should refuse its appends and votes. Losing quorum blocks current public decisions only. Local use has no renewal interval.
 
 1. Obtain a candidate checkpoint from a fresh quorum. Reject a regression or different hash at an already pinned position. If behind, obtain missing frames from **any** witness or mirror and replay in ascending order, starting at the last verified state or R0. This avoids authenticating a new head with a superseded administrator set.
 2. Require exact arrival at the observed sequence and 48-byte head, replaying from the pinned root or a checkpoint derived from it. For first use, verify the founding descriptor and the full creation predecessor before pinning. Never trust a bare observation as authority to rotate keys. Limit a fetch batch to 256 frames, four concurrent reads and 60 seconds. Bound staging and require explicit continuation for longer histories. Start another check after catch-up if the original round expired. A new target must extend the staged state or trigger conflict handling.

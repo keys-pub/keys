@@ -162,3 +162,11 @@ Actually 88 characters is fine (vs 63).... just use 384... but also what is AI b
 ## Delegated profile transition verification
 
 Monitor the latest full SHA-384 IDs and profile migration commit on keys-pub/keys PR #176 on spec/macos-sigchain-v2 using gh until all checks finish. Stay through queued runners and retry any job cancelled before it starts. Fix any failures within scope without weakening checks, commit and push fixes and monitor the new head again. Do not merge or change settings. Report the verified final SHA and check results. This prompt is already logged.
+
+## Follow-up on migration without a central authority or periodic check-ins
+
+I don't like the idea of a centralized kill switch or requiring users to be online every 7 days. Can we handle cryptographic migration without introducing those dependencies?
+
+## Delegated offline migration verification
+
+Monitor the new user-controlled migration commit on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, until all checks finish. Verify the head with gh pr view 176 --json headRefOid,statusCheckRollup. Stay through queued runners. Retry jobs cancelled before they start. Fix any failures within scope without weakening checks, commit and push required fixes, then monitor the new head again. Do not merge or change settings. Report the verified final SHA and each check result. This delegated prompt is already logged.

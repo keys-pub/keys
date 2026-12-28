@@ -6,7 +6,7 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 | Decision | Benefit | Cost or boundary |
 | --- | --- | --- |
-| [Cryptographic migration](transitions.md) | Two release custodians can stop an affected profile without SHA-384. Only the identity owners authorize a planned move. | Expired status pauses new use. Loss of trust before a move requires independent verification. |
+| [Cryptographic migration](transitions.md) | Users control their devices, identity owners approve moves and contacts confirm new pins. Local use needs no check-in. | Offline devices can miss warnings and retirements indefinitely. |
 | [ML-DSA-44 and SHA-384](history.md) | Keys and the selected MLS suite share a signature scheme and hash function. | NIST signature category 2. A public key takes 1,312 bytes and a signature takes 2,420 bytes. |
 | [Full IDs](history.md#1-identity-and-authority) | One 48-byte SHA-384 value per identity or signing key. | Each ID takes 88 Bech32m characters. Compare the entire ID. |
 | [One HPKE suite for MLS and Archive](messages.md#suite) | X-Wing, HKDF-SHA384 and ChaCha20-Poly1305. The same AEAD also encrypts file chunks. | Keep archive keys separate from MLS. Each archive recipient adds 1,168 bytes. |
@@ -16,13 +16,13 @@ A sender wants to encrypt a file to `alice@github`. The directory suggests an id
 
 ## If a primitive becomes untrustworthy
 
-The priority is to retain a way to **stop unsafe use** even if the affected cryptography can no longer authenticate a replacement. A version number identifies the rules. It cannot tell Alice when those rules have stopped being safe.
+**No central authority can disable Keys through the protocol.** Each user can [block a profile locally](transitions.md#local-policy) without invoking the suspect cryptography. Warnings are advisory. No permission expires because a device has been offline. A disconnected user may miss a warning indefinitely.
 
-- [While both profiles are trusted](transitions.md#planned-move-while-both-profiles-are-trustworthy), create fresh keys. Have both identities approve the exact move, verify both public histories and confirm the new pin. The old identity closes permanently.
-- [After trust is lost](transitions.md#emergency-after-trust-is-lost), stop the affected profile. A contact who missed the safe window verifies a fresh identity independently. Rebuild MLS groups and reassess old files. New keys cannot repair already exposed data.
-- [The stop instruction](transitions.md#independent-status-record) uses two of three separate, pinned release keys and pure signatures on fixed bytes. Its verification needs no SHA-384. Cached authorization lasts at most seven days. A client without fresh status pauses new trust decisions, signing and encryption. Offline recovery of existing files has separate rules.
+- [Local contacts](transitions.md#offline-replacement) can replace keys in person. Exchange the new contact bundle and independently compare the full ID and exact history checkpoint. No witness or approval from the old identity is needed.
+- [Public contacts](transitions.md#planned-move-while-both-profiles-are-trustworthy) can follow a move while both profiles remain trustworthy. Require both identities' approval, fresh public histories at confirmation and the contact's consent. Only the old identity closes.
+- [After trust is lost](transitions.md#emergency-after-trust-is-lost), verify the new identity independently. Rebuild MLS groups and reassess old files. New keys cannot repair already exposed data.
 
-An independently authenticated software update is required to install a new profile. Status signers cannot assign a new identity to a contact. There is no automatic algorithm negotiation. **No production successor is defined yet.**
+A reviewed successor can be installed offline. Protect software distribution independently and preserve existing restrictions. No automatic algorithm negotiation. **No production successor is defined yet.**
 
 ## Conversations
 
@@ -67,7 +67,7 @@ Use all 48 bytes of each domain-separated SHA-384 digest for [identity and signi
 | One witness request and response, 1 ID | 3,483 B | 2,658 B |
 | One witness request and response, 256 IDs | 21,843 B | 29,178 B |
 
-The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-for-one-or-more-identities) carries two hashes per additional identity. Above 26 identities, longer hashes outweigh the smaller signature. Figures exclude transport, profile status and history downloads. File keys, HPKE recipient slots and chunk tags keep their existing sizes.
+The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-for-one-or-more-identities) carries two hashes per additional identity. Above 26 identities, longer hashes outweigh the smaller signature. Figures exclude transport and history downloads. File keys, HPKE recipient slots and chunk tags keep their existing sizes.
 
 **Scope.** Preserve SHAKE inside ML-DSA, SHA-3 and SHAKE inside the hybrid KEM, and standard MLS processing. Random message IDs and file keys stay 32 bytes. The [MLS client](groups.md#cryptographic-profile) still has standards obligations outside the selected suite. The hybrid HPKE and MLS suites **remain drafts**. Review their [shared parameters](messages.md#suite) before release. The [Swift fixtures](conformance/README.md) use OpenSSL for ML-DSA-44 and CryptoKit for hashing and encryption. Production cryptography stays in Rust.
 
@@ -80,7 +80,7 @@ The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-fo
 
 ## What the review changed
 
-**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Native identity, witness, content and credential records start with a fixed-width identity or signer ID and signed version. The separate release status record selects fixed signer slots without hashing. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. A history reader checks the initial public descriptor against the full ID and any saved descriptor. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
+**Authentication order.** Putting `kid` first in JSON would preserve quoting, layout and Base64 dependencies. Native identity, witness, content and credential records start with a fixed-width identity or signer ID and signed version. The receiver selects keys from a pinned descriptor or fixed verification material, then checks the original contiguous prefix before reading content. A history reader checks the initial public descriptor against the full ID and any saved descriptor. A self-contained signature carries its own verification key without asserting ownership. MLS uses its own bounded decoder and verifies messages before releasing application content.
 
 **History and public claims.** Enforce typed transitions, single active claim, explicit withdrawal and permanent retirement. Link the authenticated prefix, which stays stable across randomized signatures, and verify all approvals separately. Publish a short commitment to the exact claim at the account. This avoids posting thousands of bytes of signatures and repeating identity fields in a second signed format.
 
@@ -92,6 +92,6 @@ The earlier draft was unpublished. A [witness batch](witnesses.md#one-request-fo
 
 ## Release gates
 
-Require [a rehearsed migration and emergency stop](transitions.md#required-rehearsal-before-release), independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, KeyPackage exhaustion, attachment expiry, crash recovery and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
+Require [rehearsals for offline replacement and public migration](transitions.md#required-rehearsal-before-release), independent cryptographic review, a second implementation of history replay and delivery, two-member and expanded MLS interoperability, provider validation including malformed inputs, parser fuzzing, multi-chunk interoperability, recovery drills, KeyPackage exhaustion, attachment expiry, crash recovery and restore tests, witness outage and split-view tests, and a reviewed storage and erasure design. Track NIST errata and changes to the pinned drafts. Neither successful fixtures nor standardized components imply FIPS validation or security of this composition.
 
 The design still depends on trustworthy endpoints and independent custody. It cannot prevent an authorized recipient from saving plaintext, detect every reassigned account, recover automatically from control of two administrators, or maintain fresh public status during a prolonged quorum outage. HTTPS proof providers and software distribution also have their own trust and post-quantum migration requirements.

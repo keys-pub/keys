@@ -1,381 +1,270 @@
-//! Executable profile retirement rules. The clock, durable storage and
-//! independently verified witness checkpoints are inputs to this model.
+//! Decisions after local user authentication and independent history checks.
+//! This model has no policy messages, clock input or renewal mechanism.
 use super::*;
 use std::collections::BTreeMap;
 
-const STATUS_PREFIX: usize = 3 + 4 * 8;
-const WEEK: u64 = 7 * DAY;
-const NEVER: u64 = u64::MAX;
-const STATUS: &str = "profile-status";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Notice {
-    mask: u8,
-    serial: u64,
-    issued: u64,
-    migrate: u64,
-    stop: u64,
-}
-
-fn number(data: &[u8]) -> u64 {
-    u64::from_be_bytes(data.try_into().expect("bounded eight-byte field"))
-}
-
-// Only the three fixed slots installed by the release are considered.
-// No identity, signer ID, SHA-384 digest, or hash-based key lookup is involved.
-fn notice(frame: &[u8], pinned: &Roots) -> Option<Notice> {
-    if frame.len() != STATUS_PREFIX + 2 * SIG {
-        return None;
-    }
-    let (q, signatures) = frame.split_at(STATUS_PREFIX);
-    if !verify_pair(pinned, q[0], STATUS, q, signatures) || q[1..3] != [1, VERSION] {
-        return None;
-    }
-    let n = Notice {
-        mask: q[0],
-        serial: number(&q[3..11]),
-        issued: number(&q[11..19]),
-        migrate: number(&q[19..27]),
-        stop: number(&q[27..35]),
-    };
-    n.issued.checked_add(WEEK)?;
-    (n.serial != 0 && n.migrate <= n.stop).then_some(n)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Current,
-    MoveOnly,
-    Paused,
-    Stopped,
-}
-
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Policy {
-    seen: BTreeMap<u64, Notice>,
-    time_floor: u64,
-    conflict: bool,
-    earliest_stop: Option<u64>,
-    earliest_move: Option<u64>,
-}
-
-fn consistent(early: &Notice, late: &Notice) -> bool {
-    early.issued <= late.issued && early.migrate >= late.migrate && early.stop >= late.stop
+    revision: u64,
+    blocked: bool,
 }
 
 impl Policy {
-    fn latest(&self) -> Option<Notice> {
-        self.seen.last_key_value().map(|(_, n)| *n)
-    }
-
-    // Persist these fields atomically outside the restorable vault.
-    fn observe(&mut self, next: Notice) {
-        // Even an expired or conflicting record can require a permanent stop.
-        for (deadline, value) in [
-            (&mut self.earliest_stop, next.stop),
-            (&mut self.earliest_move, next.migrate),
-        ] {
-            if value != NEVER {
-                *deadline = Some(deadline.unwrap_or(NEVER).min(value));
-            }
-        }
-        if let Some(existing) = self.seen.get(&next.serial) {
-            self.conflict |= *existing != next;
+    // Only an authenticated local user action reaches this method.
+    fn set_blocked(&mut self, blocked: bool) {
+        if self.blocked == blocked {
             return;
         }
-        // A mirror may fill a gap or reveal a conflict after a later renewal.
-        if let Some((_, earlier)) = self.seen.range(..next.serial).next_back() {
-            self.conflict |= !consistent(earlier, &next);
-        }
-        if let Some((_, later)) = self.seen.range(next.serial..).next() {
-            self.conflict |= !consistent(&next, later);
-        }
-        self.seen.insert(next.serial, next);
-    }
-
-    fn mode(&mut self, trusted_time: Option<u64>) -> Mode {
-        if let Some(now) = trusted_time {
-            self.time_floor = self.time_floor.max(now);
-        }
-        if self.earliest_stop.is_some_and(|end| self.time_floor >= end) {
-            return Mode::Stopped;
-        }
-        let (Some(now), Some(n)) = (trusted_time, self.latest()) else {
-            return Mode::Paused;
+        let Some(next) = self.revision.checked_add(1) else {
+            self.blocked = true;
+            return;
         };
-        if self.conflict || now < self.time_floor || now < n.issued || now >= n.issued + WEEK {
-            Mode::Paused
-        } else if self.earliest_move.is_some_and(|start| now >= start) {
-            Mode::MoveOnly
-        } else {
-            Mode::Current
-        }
+        self.revision = next;
+        self.blocked = blocked;
+    }
+
+    fn permits(self, prepared: Self) -> bool {
+        !self.blocked && self == prepared
     }
 }
 
-fn signed_notice(n: Notice) -> Vec<u8> {
-    let mut q = vec![n.mask, 1, VERSION];
-    for v in [n.serial, n.issued, n.migrate, n.stop] {
-        q.extend_from_slice(&v.to_be_bytes());
-    }
-    sign_pair(50, STATUS, &q, [0, 1])
-}
-
-fn scheduled() -> Notice {
-    Notice {
-        mask: 3,
-        serial: 7,
-        issued: CREATED,
-        migrate: CREATED + DAY,
-        stop: CREATED + 2 * DAY,
-    }
+#[derive(Clone, Copy, Default)]
+struct Profiles {
+    source: Policy,
+    target: Policy,
 }
 
 #[test]
-fn independent_status_has_two_release_approvals() {
-    let v = fixtures();
-    let pinned = roots(50);
-    let frame = bytes(&v["scheduled"]);
-    assert_eq!(frame.len(), 4875);
-    assert_eq!(notice(&frame, &pinned), Some(scheduled()));
-    assert!(notice(&frame, &roots(1)).is_none());
-    for i in [0, 1, 2, 10, 18, 26, 34, STATUS_PREFIX, frame.len() - 1] {
-        let mut bad = frame.clone();
-        bad[i] ^= 1;
-        assert!(notice(&bad, &pinned).is_none());
-    }
-    for len in [0, 1, STATUS_PREFIX, frame.len() - 1] {
-        assert!(notice(&frame[..len], &pinned).is_none());
-    }
-    let q = &frame[..STATUS_PREFIX];
-    let mut trailing = frame.clone();
-    trailing.push(0);
-    assert!(notice(&trailing, &pinned).is_none());
-    for (mask, slots) in [(3, [0, 1]), (5, [0, 2]), (6, [1, 2])] {
-        let mut prefix = q.to_vec();
-        prefix[0] = mask;
-        let pair = sign_pair(50, STATUS, &prefix, slots);
-        assert_eq!(
-            notice(&pair, &pinned),
-            Some(Notice {
-                mask,
-                ..scheduled()
-            })
-        );
-    }
-    assert!(notice(&sign_pair(50, STATUS, q, [0, 0]), &pinned).is_none());
-    assert!(notice(&sign_pair(50, "history", q, [0, 1]), &pinned).is_none());
-    for i in [1, 2] {
-        let mut unknown = q.to_vec();
-        unknown[i] = 2;
-        assert!(notice(&sign_pair(50, STATUS, &unknown, [0, 1]), &pinned).is_none());
-    }
-    for invalid in [
-        Notice {
-            serial: 0,
-            ..scheduled()
-        },
-        Notice {
-            issued: NEVER,
-            ..scheduled()
-        },
-        Notice {
-            stop: CREATED,
-            ..scheduled()
-        },
-    ] {
-        assert!(notice(&signed_notice(invalid), &pinned).is_none());
-    }
-}
-
-#[test]
-fn replay_and_clock_rollback_cannot_renew_a_notice() {
-    let mut policy = Policy::default();
-    assert_eq!(policy.mode(Some(CREATED)), Mode::Paused);
-    let normal = Notice {
-        serial: 6,
-        migrate: NEVER,
-        stop: NEVER,
-        ..scheduled()
-    };
-    policy.observe(normal);
-    assert_eq!(policy.mode(None), Mode::Paused);
-    assert_eq!(policy.mode(Some(CREATED - 1)), Mode::Paused);
-    assert_eq!(policy.mode(Some(CREATED + WEEK - 1)), Mode::Current);
-    assert_eq!(policy.mode(Some(CREATED)), Mode::Paused);
-    policy.observe(normal);
-    assert_eq!(policy.mode(Some(CREATED + WEEK)), Mode::Paused);
-    let renewal = Notice {
-        serial: 8,
-        issued: CREATED + WEEK,
-        ..normal
-    };
-    policy.observe(renewal);
-    policy.observe(normal);
-    assert_eq!(policy.latest(), Some(renewal));
-    assert_eq!(policy.mode(Some(CREATED + WEEK)), Mode::Current);
-}
-
-#[test]
-fn deadlines_only_tighten_and_conflicting_notices_pause() {
-    let mut policy = Policy::default();
-    let n = scheduled();
-    policy.observe(n);
-    assert_eq!(policy.mode(Some(n.migrate - 1)), Mode::Current);
-    assert_eq!(policy.mode(Some(n.migrate)), Mode::MoveOnly);
-    assert_eq!(policy.mode(Some(n.stop)), Mode::Stopped);
-    policy.observe(Notice {
-        serial: 8,
-        stop: NEVER,
-        ..n
-    });
-    assert_eq!(policy.mode(Some(n.issued)), Mode::Stopped);
-    for bad in [
-        Notice {
-            migrate: n.migrate - 1,
-            ..n
-        },
-        Notice {
-            serial: 8,
-            migrate: n.migrate + 1,
-            ..n
-        },
-        Notice {
-            serial: 8,
-            stop: NEVER,
-            ..n
-        },
-        Notice {
-            serial: 8,
-            issued: n.issued - 1,
-            ..n
-        },
-    ] {
-        for pair in [[n, bad], [bad, n]] {
-            let mut guard = Policy::default();
-            for record in pair {
-                guard.observe(record);
-            }
-            assert_eq!(guard.mode(Some(n.issued)), Mode::Paused);
-        }
-    }
-}
-
-#[test]
-fn emergency_is_immediate_without_time_or_directory() {
-    let v = fixtures();
-    let release = roots(50);
+fn blocking_one_profile_on_one_device_invalidates_its_pending_work() {
+    let mut mac = Profiles::default();
+    let other_mac = Profiles::default();
+    let prepared = mac;
+    assert!(mac.source.permits(prepared.source));
     HASH_UNAVAILABLE.set(true);
-    let halt = notice(&bytes(&v["emergency"]), &release).unwrap();
-    assert_eq!(
-        halt,
-        Notice {
-            mask: 3,
-            serial: 8,
-            issued: CREATED + 3600,
-            migrate: 0,
-            stop: 0
-        }
-    );
-    let mut policy = Policy::default();
-    policy.observe(scheduled());
-    assert_eq!(policy.mode(Some(CREATED)), Mode::Current);
-    policy.observe(halt);
-    assert_eq!(policy.mode(None), Mode::Stopped);
-    policy.observe(scheduled());
-    assert_eq!(policy.mode(Some(CREATED)), Mode::Stopped);
+    mac.source.set_blocked(true);
+    assert!(!mac.source.permits(prepared.source));
+    assert!(!mac.source.permits(mac.source));
+    assert!(mac.target.permits(prepared.target));
+    assert!(other_mac.source.permits(other_mac.source));
+    mac.source.set_blocked(false);
+    assert!(!mac.source.permits(prepared.source));
+    assert!(mac.source.permits(mac.source));
     HASH_UNAVAILABLE.set(false);
 }
 
 #[test]
-fn conflicting_schedules_keep_the_earliest_stop_in_both_orders() {
-    let old = scheduled();
-    let weaker = Notice {
-        serial: 8,
-        stop: NEVER,
-        ..old
+fn exhausted_revisions_cannot_restore_an_approval() {
+    let mut policy = Policy {
+        revision: u64::MAX,
+        blocked: false,
     };
-    for order in [[old, weaker], [weaker, old]] {
-        let mut policy = Policy::default();
-        for n in order {
-            policy.observe(n);
-        }
-        assert_eq!(policy.mode(Some(old.stop - 1)), Mode::Paused);
-        assert_eq!(policy.mode(Some(old.stop)), Mode::Stopped);
-        assert_eq!(policy.mode(None), Mode::Stopped);
-        assert_eq!(policy.mode(Some(old.issued)), Mode::Stopped);
-    }
+    let old = policy;
+    policy.set_blocked(true);
+    policy.set_blocked(false);
+    assert!(!policy.permits(old));
+    assert!(!policy.permits(policy));
+}
+
+// Local records of the policy at each inherited move since the last
+// independent comparison. No older reader or server is consulted.
+fn continuity_intact(inherited: &[(u8, Policy)], local: &BTreeMap<u8, Policy>) -> bool {
+    inherited.iter().all(|(profile, accepted)| {
+        local
+            .get(profile)
+            .is_some_and(|current| current.permits(*accepted))
+    })
 }
 
 #[test]
-fn delayed_conflicts_are_detected_after_a_newer_renewal() {
-    let first = scheduled();
-    let latest = Notice {
-        serial: 10,
-        issued: CREATED + 3,
-        stop: first.stop - 60,
-        ..first
+fn independent_verification_limits_the_scope_of_an_earlier_incident() {
+    // The destination is separately allowed. Only its ancestry is in question.
+    let first = (1, Policy::default());
+    let second = (2, Policy::default());
+    let mut local = BTreeMap::from([first, second]);
+    let inherited = &[first, second];
+    assert!(continuity_intact(inherited, &local));
+    HASH_UNAVAILABLE.set(true);
+    local.get_mut(&1).unwrap().set_blocked(true);
+    assert!(!continuity_intact(inherited, &local));
+    assert!(continuity_intact(&[second], &local)); // verified at 2
+    local.get_mut(&1).unwrap().set_blocked(false);
+    assert!(!continuity_intact(inherited, &local));
+    local.remove(&2);
+    assert!(!continuity_intact(&[second], &local));
+    assert!(continuity_intact(&[], &local)); // verified at destination
+    HASH_UNAVAILABLE.set(false);
+}
+
+// The installed reader supplies a verified, live candidate. The test profile
+// uses the same field widths as v1 only for these examples.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Checkpoint {
+    profile: u8,
+    id: HashBytes,
+    sequence: u64,
+    head: HashBytes,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Contact {
+    New,
+    Local(Checkpoint),
+    Public,
+}
+
+#[derive(Clone, Copy)]
+struct Comparison {
+    contact: Contact,
+    // Obtained from the owner's trusted display independently of the bundle.
+    displayed: Checkpoint,
+    prepared: Profiles,
+}
+
+fn accept_offline(
+    saved: Contact,
+    candidate: Checkpoint,
+    confirmed: Option<Comparison>,
+    current: Profiles,
+) -> bool {
+    let Some(review) = confirmed else {
+        return false;
     };
-    let gap = Notice {
-        serial: 9,
-        issued: CREATED + 2,
-        ..first
-    };
-    for conflict in [
-        Notice { mask: 5, ..first }, // different Q at the same older serial
-        Notice {
-            serial: 8,
-            issued: CREATED + 3,
-            ..first
-        }, // later than 9
-        Notice {
-            serial: 8,
-            stop: first.stop - 30,
-            ..first
-        }, // 9 relaxes it
-        Notice {
-            serial: 8,
-            migrate: first.migrate + 1,
-            ..first
-        }, // relaxes 7
-    ] {
-        let mut policy = Policy::default();
-        for record in [latest, first, gap, first] {
-            policy.observe(record);
+    if !matches!(candidate.profile, VERSION | TEST_PROFILE)
+        || !current.target.permits(review.prepared.target)
+        || candidate != review.displayed
+        || saved != review.contact
+    {
+        return false;
+    }
+    match saved {
+        Contact::New => true,
+        // Bind the old entry, even when blocked. No trust is derived from it.
+        Contact::Local(old) => {
+            current.source == review.prepared.source && candidate.profile > old.profile
         }
-        assert_eq!(policy.latest(), Some(latest));
-        assert_eq!(policy.seen.len(), 3);
-        assert_eq!(policy.mode(Some(latest.issued)), Mode::Current);
-        policy.observe(conflict);
-        assert_eq!(policy.mode(Some(latest.issued)), Mode::Paused);
-        assert_eq!(policy.mode(Some(latest.stop)), Mode::Stopped);
+        Contact::Public => false,
     }
 }
 
-#[test]
-fn pending_send_is_rechecked_at_release() {
-    let scheduled = scheduled();
-    let mut policy = Policy::default();
-    policy.observe(scheduled);
-    let prepared_serial = policy.latest().unwrap().serial;
-    let can_send = |p: &mut Policy, now| {
-        p.mode(Some(now)) == Mode::Current
-            && p.latest().is_some_and(|n| n.serial == prepared_serial)
+// Only the two histories in the Swift local-contact fixture are recognized.
+fn replay_local_example(bundle: &[u8]) -> Option<Checkpoint> {
+    let keys = roots(56);
+    let id = IdentityId(root_hash(&keys));
+    let mut remaining = bundle.strip_prefix(descriptor(&keys).as_slice())?;
+    let mut pin = Checkpoint {
+        profile: VERSION,
+        id: id.0,
+        sequence: 0,
+        head: id.0,
     };
-    assert!(can_send(&mut policy, CREATED));
-    assert!(!can_send(&mut policy, scheduled.migrate));
-    let mut concurrent = Policy::default();
-    concurrent.observe(scheduled);
-    concurrent.observe(Notice {
-        serial: 8,
-        ..scheduled
+    for (op, seed) in [(5, 59), (6, 61)] {
+        let (size, rest) = remaining.split_at_checked(2)?;
+        let len = u16::from_be_bytes(size.try_into().ok()?) as usize;
+        let (frame, tail) = rest.split_at_checked(len)?;
+        let seq = pin.sequence + 1;
+        if !receive(frame, &id, &keys, |body| {
+            body[..8] == seq.to_be_bytes()
+                && body[8..HISTORY_OP] == pin.head
+                && body[HISTORY_OP] == op
+                && body[HISTORY_OP + 1..] == working(seed)
+        })? {
+            return None;
+        }
+        pin.sequence = seq;
+        pin.head = hash(&input("head", &frame[..frame.len() - 2 * SIG]));
+        if tail.is_empty() {
+            return Some(pin);
+        }
+        remaining = tail;
+    }
+    None
+}
+
+#[test]
+fn same_identity_can_have_an_older_valid_local_bundle() {
+    let bundle = bytes(&fixtures()["localContact"]);
+    assert_eq!(bundle.len(), 18890);
+    let earlier = replay_local_example(&bundle[..11413]).unwrap();
+    let latest = replay_local_example(&bundle).unwrap();
+    assert_eq!(earlier.id, latest.id);
+    assert_eq!((earlier.sequence, latest.sequence), (1, 2));
+    assert_ne!(earlier.head, latest.head);
+    let prepared = Profiles::default();
+    let comparison = Some(Comparison {
+        contact: Contact::New,
+        displayed: latest,
+        prepared,
     });
-    assert!(!can_send(&mut concurrent, CREATED));
-    let stop = notice(&bytes(&fixtures()["emergency"]), &roots(50)).unwrap();
-    policy.observe(stop);
-    policy.observe(scheduled); // a stale backup cannot replace the durable floor
-    assert!(!can_send(&mut policy, scheduled.issued));
-    assert_eq!(policy.mode(None), Mode::Stopped);
+    assert!(accept_offline(Contact::New, latest, comparison, prepared));
+    assert!(!accept_offline(Contact::New, earlier, comparison, prepared));
+    for i in [0, 3936, 3938, 11412, 11413, bundle.len() - 1] {
+        let mut bad = bundle.clone();
+        bad[i] ^= 1;
+        assert!(replay_local_example(&bad).is_none());
+    }
+    for n in [0, 3936, 3937, 11412, 11414, bundle.len() - 1] {
+        assert!(replay_local_example(&bundle[..n]).is_none());
+    }
+    let mut extra = bundle;
+    extra.push(0);
+    assert!(replay_local_example(&extra).is_none());
+}
+
+#[test]
+fn independent_offline_replacement_needs_no_old_provider() {
+    let old = replay_local_example(&bytes(&fixtures()["localContact"])).unwrap();
+    let saved = Contact::Local(old);
+    // Opaque outputs from a test successor, not a new wire format.
+    let new = Checkpoint {
+        profile: TEST_PROFILE,
+        id: [1; 48],
+        sequence: 2,
+        head: [2; 48],
+    };
+    HASH_UNAVAILABLE.set(true);
+    let mut current = Profiles::default();
+    current.source.set_blocked(true);
+    let review = Comparison {
+        contact: saved,
+        displayed: new,
+        prepared: current,
+    };
+    let approved = Some(review);
+    assert!(accept_offline(saved, new, approved, current));
+    assert!(!accept_offline(saved, new, None, current));
+    // A stale dialog cannot replace a different contact or repeat a move.
+    let changed = Contact::Local(Checkpoint { sequence: 3, ..old });
+    assert!(!accept_offline(changed, new, approved, current));
+    for contact in [Contact::Public, Contact::Local(new)] {
+        let same = Some(Comparison { contact, ..review });
+        assert!(!accept_offline(contact, new, same, current));
+    }
+    for displayed in [
+        Checkpoint {
+            profile: VERSION,
+            ..new
+        },
+        Checkpoint { id: [3; 48], ..new },
+        Checkpoint { sequence: 1, ..new },
+        Checkpoint {
+            head: [4; 48],
+            ..new
+        },
+    ] {
+        let other = Some(Comparison {
+            displayed,
+            ..review
+        });
+        assert!(!accept_offline(saved, new, other, current));
+    }
+    current.target.set_blocked(true);
+    assert!(!accept_offline(saved, new, approved, current));
+    current.target.set_blocked(false);
+    assert!(!accept_offline(saved, new, approved, current));
+    current = review.prepared;
+    current.source.set_blocked(false);
+    assert!(!accept_offline(saved, new, approved, current));
+    HASH_UNAVAILABLE.set(false);
 }
 
 // Test-only model of a known contact with a witnessed source checkpoint.
@@ -402,7 +291,9 @@ fn read_move<'a>(source: &Source, frame: &'a [u8]) -> Option<Offer<'a>> {
         return None;
     }
     receive(frame, &id, &source.current, |body| {
-        number(&body[..8]) == next && body[8..HISTORY_OP] == source.head && body[HISTORY_OP] == 8
+        body[..8] == next.to_be_bytes()
+            && body[8..HISTORY_OP] == source.head
+            && body[HISTORY_OP] == 8
     })?
     .then_some(())?;
     let prefix = &frame[..frame.len() - 2 * SIG];
@@ -431,6 +322,7 @@ fn target_accepts(source: &Source, offer: &Offer, proof: &[u8]) -> bool {
 #[derive(Clone, Copy)]
 struct Evidence {
     // Supplied by independent verification of both public histories at commit.
+    prepared: Profiles,
     witnessed_move: Option<HashBytes>,
     target_current: bool,
     confirmed: bool,
@@ -443,8 +335,14 @@ enum Decision {
     Link,
 }
 
-fn decide(mode: Mode, source: &Source, frame: &[u8], proof: &[u8], evidence: Evidence) -> Decision {
-    if !matches!(mode, Mode::Current | Mode::MoveOnly) {
+fn decide(
+    current: Profiles,
+    source: &Source,
+    frame: &[u8],
+    proof: &[u8],
+    evidence: Evidence,
+) -> Decision {
+    if !current.source.permits(evidence.prepared.source) {
         return Decision::Refuse;
     }
     let Some(offer) = read_move(source, frame) else {
@@ -453,7 +351,11 @@ fn decide(mode: Mode, source: &Source, frame: &[u8], proof: &[u8], evidence: Evi
     if evidence.witnessed_move != Some(hash(&input("head", offer.prefix))) {
         return Decision::Refuse;
     }
-    if !evidence.target_current || !evidence.confirmed || !target_accepts(source, &offer, proof) {
+    if !current.target.permits(evidence.prepared.target)
+        || !evidence.target_current
+        || !evidence.confirmed
+        || !target_accepts(source, &offer, proof)
+    {
         return Decision::RetireOnly;
     }
     Decision::Link
@@ -470,6 +372,7 @@ fn bob(v: &Value) -> Source {
 
 fn confirmed(frame: &[u8]) -> Evidence {
     Evidence {
+        prepared: Profiles::default(),
         witnessed_move: Some(hash(&input("head", &frame[..frame.len() - 2 * SIG]))),
         target_current: true,
         confirmed: true,
@@ -484,18 +387,26 @@ fn move_requires_both_histories_and_explicit_confirmation() {
     assert_eq!(frame.len(), 8884);
     let proof = bytes(&v["testApprovals"]);
     let ready = confirmed(&frame);
-    let apply = |phase, ev| decide(phase, &source, &frame, &proof, ev);
-    assert_eq!(apply(Mode::Current, ready), Decision::Link);
-    assert_eq!(apply(Mode::MoveOnly, ready), Decision::Link);
+    let apply = |policies, ev| decide(policies, &source, &frame, &proof, ev);
+    let mut current = ready.prepared;
+    assert_eq!(apply(current, ready), Decision::Link);
     HASH_UNAVAILABLE.set(true);
-    for phase in [Mode::Stopped, Mode::Paused] {
-        assert_eq!(apply(phase, ready), Decision::Refuse);
-    }
+    current.source.set_blocked(true);
+    assert_eq!(apply(current, ready), Decision::Refuse);
+    current.source.set_blocked(false);
+    assert_eq!(apply(current, ready), Decision::Refuse);
     HASH_UNAVAILABLE.set(false);
+
+    current = ready.prepared;
+    current.target.set_blocked(true);
+    assert_eq!(apply(current, ready), Decision::RetireOnly);
+    current.target.set_blocked(false);
+    assert_eq!(apply(current, ready), Decision::RetireOnly);
+
     for checkpoint in [None, Some(source.head)] {
         assert_eq!(
             apply(
-                Mode::Current,
+                Profiles::default(),
                 Evidence {
                     witnessed_move: checkpoint,
                     ..ready
@@ -514,11 +425,11 @@ fn move_requires_both_histories_and_explicit_confirmation() {
             ..ready
         },
     ] {
-        assert_eq!(apply(Mode::Current, missing), Decision::RetireOnly);
+        assert_eq!(apply(Profiles::default(), missing), Decision::RetireOnly);
     }
     for invalid in [&proof[..SIG], &proof[1..], &frame[frame.len() - 2 * SIG..]] {
         assert_eq!(
-            decide(Mode::Current, &source, &frame, invalid, ready),
+            decide(Profiles::default(), &source, &frame, invalid, ready),
             Decision::RetireOnly
         );
     }
@@ -550,7 +461,7 @@ fn move_after_recovery_binds_the_initial_pin_and_uses_current_authority() {
     let original_pin = consent(&source.initial);
     let movement = sign_pair(6, "history", &prefix, [0, 1]);
     let revoked = sign_pair(1, "history", &prefix, [0, 1]);
-    let apply = |frame, proof| decide(Mode::MoveOnly, &source, frame, proof, confirmed(frame));
+    let apply = |frame, proof| decide(Profiles::default(), &source, frame, proof, confirmed(frame));
     assert_eq!(apply(&movement, &original_pin), Decision::Link);
     assert_eq!(apply(&revoked, &original_pin), Decision::Refuse);
     assert_eq!(
@@ -580,7 +491,13 @@ fn recipient_approves_the_exact_source_prefix() {
         };
         let moved = sign_pair(14, "history", &changed, signers);
         assert_eq!(
-            decide(Mode::Current, &source, &moved, &proof, confirmed(&moved)),
+            decide(
+                Profiles::default(),
+                &source,
+                &moved,
+                &proof,
+                confirmed(&moved)
+            ),
             Decision::RetireOnly
         );
     }

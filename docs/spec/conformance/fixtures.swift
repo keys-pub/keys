@@ -113,15 +113,16 @@ let leafKey = try TestSigner(33).publicKey
 let credential = try record("mls-leaf", TestSigner(4), alice + epoch + hash(leafKey))
 let bobCreate = try history(bob, bobRoots, 1, bob, 5, working(17))
 
-// These status signatures use only fixed release key slots and the exact bytes.
-let releaseKeys = try authorities(50)
-func status(_ serial: Int, _ issued: Int, _ migrate: Int, _ stop: Int) throws -> Data {
-    var q = Data([3, 1, 1]) + number(serial) + number(issued)
-    q += number(migrate) + number(stop)
-    return try q + approvals(releaseKeys, "profile-status", q)
+// Local exchange with one rotation. The earlier, shorter bundle is also valid.
+let localRoots = try authorities(56)
+let localID = identity(localRoots)
+let created = try history(localID, localRoots, 1, localID, 5, working(59))
+let rotated = try history(localID, localRoots, 2, head(created), 6, working(61))
+var localContact = descriptor(localRoots)
+for frame in [created, rotated] {
+    localContact += withUnsafeBytes(of: UInt16(frame.count).bigEndian) { Data($0) }
+    localContact += frame
 }
-let scheduled = try status(7, 1_800_000_000, 1_800_086_400, 1_800_172_800)
-let emergency = try status(8, 1_800_003_600, 0, 0)
 
 // FE is a test double for the future profile. No production successor is assigned.
 let successor = try authorities(53)
@@ -191,7 +192,7 @@ func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
 }
 let examples: [String:Any] = try [
     "signerID": keyID(TestSigner(4)).base64EncodedString(),
-    "scheduled": scheduled.base64EncodedString(), "emergency": emergency.base64EncodedString(),
+    "localContact": localContact.base64EncodedString(),
     "move": moveFrame.base64EncodedString(), "testApprovals": testApprovals.base64EncodedString(),
     "identity": alice.base64EncodedString(), "history": chain.map { $0.base64EncodedString() },
     "heads": chain.map { head($0).base64EncodedString() }, "bobCreate": bobCreate.base64EncodedString(),
