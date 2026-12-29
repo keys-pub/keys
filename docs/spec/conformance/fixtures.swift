@@ -159,7 +159,46 @@ func oneKeyExamples() throws -> [String: Any] {
     return [
         "contact": bundle.base64EncodedString(),
         "detached": signed.base64EncodedString(),
+        "group": try oneKeyGroup(signer, head(first)),
         "opening": opening.base64EncodedString()
+    ]
+}
+
+// Three one-key identities. These are Keys inputs to MLS, not an MLS transcript.
+func oneKeyGroup(_ a: TestSigner, _ firstEpoch: Data) throws -> [String: Any] {
+    let b = try TestSigner(64)
+    let c = try TestSigner(65)
+    let b1 = try history(b, 1, identity(b), 1, Data())
+    let c1 = try history(c, 1, identity(c), 1, Data())
+    let b2 = try history(b, 2, head(b1), 6, working(66))
+    func bundle(_ owner: TestSigner, _ frames: [Data]) -> String {
+        var contact = identity(owner) + Data([1]) + owner.publicKey
+        for frame in frames { contact += shortNumber(frame.count) + frame }
+        return contact.base64EncodedString()
+    }
+    func certify(_ owner: TestSigner, _ issuer: TestSigner, _ epoch: Data, _ leaf: UInt8) throws -> String {
+        let key = try TestSigner(leaf).publicKey
+        return try record("mls-leaf", issuer, identity(owner) + epoch + hash(key)).base64EncodedString()
+    }
+    let founders = [identity(a), identity(b)].sorted { $0.lexicographicallyPrecedes($1) }
+    let policy = Data([1, 0]) + seed(74) + Data([2]) + founders[0] + founders[1]
+    let groupID = hash(domain("mls-group") + policy)
+    let roster = (founders + [identity(c)]).sorted { $0.lexicographicallyPrecedes($1) }
+    var invite = Data([1, 5]) + seed(75) + shortNumber(policy.count) + policy
+    invite += identity(b) + shortNumber(roster.count)
+    for id in roster { invite += id }
+    let text = Data([1, 1]) + seed(76) + Data("Hello, group!".utf8)
+    return try [
+        "bob": bundle(b, [b1, b2]), "carol": bundle(c, [c1]),
+        "aliceAB": certify(a, a, firstEpoch, 68),
+        "bobAB": certify(b, b, head(b1), 69),
+        "aliceAC": certify(a, a, firstEpoch, 70),
+        "carolAC": certify(c, c, head(c1), 71),
+        "carolABC": certify(c, c, head(c1), 72),
+        "bobSuccessor": certify(b, TestSigner(66), head(b2), 73),
+        "groupID": groupID.base64EncodedString(),
+        "invitation": invite.base64EncodedString(),
+        "text": text.base64EncodedString()
     ]
 }
 

@@ -45,6 +45,7 @@ pub(super) struct Checkpoint {
 pub(super) struct History<'a> {
     pub owner: &'a [u8],
     prefixes: Vec<&'a [u8]>,
+    pub(super) installed_keys: BTreeSet<&'a [u8]>,
     pub pin: Checkpoint,
     pub working_epoch: HashBytes,
     pub working_keys: Option<(&'a [u8], &'a [u8])>,
@@ -54,11 +55,18 @@ pub(super) struct History<'a> {
 }
 
 impl History<'_> {
-    // Resolve only the permitted signer for a new content operation.
+    // Authorized to sign documents or certify a fresh leaf. Never the MLS leaf itself.
+    pub(super) fn active_signer(&self) -> Option<&[u8]> {
+        if self.retired {
+            return None;
+        }
+        Some(self.working_keys.map_or(self.owner, |(signer, _)| signer))
+    }
+
     pub(super) fn signer(&self, mode: u8) -> Option<&[u8]> {
-        match (self.retired, self.working_keys, mode) {
-            (false, None, 0) => Some(self.owner),
-            (false, Some((signer, _)), 0 | 1) => Some(signer),
+        match mode {
+            0 => self.active_signer(),
+            1 if self.working_keys.is_some() => self.active_signer(),
             _ => None,
         }
     }
@@ -87,6 +95,7 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
     let mut state = History {
         owner: raw,
         prefixes: Vec::new(),
+        installed_keys: BTreeSet::from([raw]),
         pin: Checkpoint {
             profile: VERSION,
             id: id.0,
@@ -99,7 +108,6 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         revoked: BTreeSet::new(),
         retired: false,
     };
-    let mut used = BTreeSet::from([raw]);
     while !rest.is_empty() {
         if state.retired || state.prefixes.len() == MAX_FRAMES {
             return None;
@@ -116,14 +124,13 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         let head = hash(&input("head", prefix));
         match op {
             1 if next == 1 && arg.is_empty() => state.working_epoch = head,
-            1 | 2 | 6
-                if (next == 1) == (op == 1)
-                    && frame.len() == INSTALL
-                    && (op != 6 || state.working_keys.is_some()) =>
-            {
+            1 | 2 | 6 if (next == 1) == (op == 1) && frame.len() == INSTALL => {
                 let (content, archive) = arg.split_at(PUBLIC_KEY);
                 let (ml_kem, x25519) = archive.split_at(1184);
-                if !used.insert(content) || !used.insert(ml_kem) || !used.insert(x25519) {
+                if !state.installed_keys.insert(content)
+                    || !state.installed_keys.insert(ml_kem)
+                    || !state.installed_keys.insert(x25519)
+                {
                     return None;
                 }
                 state.working_epoch = head;
@@ -308,7 +315,7 @@ fn reject_before_decoding() {
 }
 
 #[test]
-fn one_key_can_retire_but_cannot_fake_a_device_change_or_revert() {
+fn one_key_can_retire_but_cannot_reuse_the_owner_or_revert() {
     let contact = bytes(&fixtures()["oneKey"]["contact"]);
     let simple = &contact[..ONE_KEY_END];
     let event = |base: &[u8], op: u8, arg: &[u8]| {
@@ -330,7 +337,8 @@ fn one_key_can_retire_but_cannot_fake_a_device_change_or_revert() {
         event(simple, 1, &keys),
         event(simple, 2, &[]),
         event(simple, 2, &working(60)),
-        event(simple, 6, &keys),
+        event(simple, 6, &[]),
+        event(simple, 6, &working(60)),
     ] {
         assert!(replay(&bad).is_none());
     }
@@ -341,6 +349,7 @@ fn one_key_can_retire_but_cannot_fake_a_device_change_or_revert() {
     let closed = event(simple, 3, &[]);
     let retired = replay(&closed).unwrap();
     assert!(retired.retired);
+    assert!(retired.active_signer().is_none());
     assert!(retired.signer(0).is_none());
     assert!(retired.signer(1).is_none());
     assert!(replay(&event(&closed, 2, &keys)).is_none());

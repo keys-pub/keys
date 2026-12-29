@@ -26,7 +26,7 @@ Require ML-KEM encapsulation key validation and strict X25519 public input check
 
 Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. The [working epoch](history.md#what-a-fingerprint-identifies) starts at the head of Create and changes with each subsequent key installation. Claim events leave it unchanged. I is the 48-byte permanent identity ID. K is the 48-byte signer ID of the selected public key.
 
-For a [one-key identity](history.md#start-with-one-key) use the owner for attached or detached signatures only. Use the same content domain and layout as a working signer. After any pair is installed require its current content signer, even if the owner key is available. Refuse direct owner signatures for Archive and MLS in every state. Signing a document leaves the chain unchanged.
+For a [one-key identity](history.md#start-with-one-key) the owner can sign attached or detached documents in mode `00`. Use the same content domain and layout as a working signer. After any pair is installed require its current content signer, even if the owner key is available. Refuse direct owner signatures for Archive in every state. [Certifying a chat leaf](groups.md#device-credentials) uses a separate input domain. Only MLS leaf keys authenticate MLS messages. Signing a document leaves the chain unchanged.
 
 ```
 P = K[48] || 01 || signingPublicKey[1312] || I[48] || epoch[48] ||
@@ -47,6 +47,8 @@ For an attached object, split off the final 3,982 bytes after bounding the strea
 Match I to the expected identity. Require an authenticated 48-byte epoch from the pinned history authorizing exactly the signing key and mode before attributing the result to I. Check the latest accepted history separately. An owner signature from before installation is historical at most. A standalone valid signature without history establishes the signing key only. A superseded key might have signed after losing authority. Report historical authorization separately from the latest locally accepted state. Absent a trusted timestamp, do not infer signing time. Never initiate network activity on file open.
 
 ## MLS attachments
+
+A [one-key identity](groups.md#from-one-key-to-a-group) can send and receive attachments through an accepted MLS conversation. The group delivers the file key. No permanent recipient encryption key or extra history event is involved.
 
 A file may be up to 64 GiB. An MLS application frame in this profile is at most 128 KiB. Encrypt the file once with an independent random key. Send only a small descriptor inside an [MLS PrivateMessage](https://www.rfc-editor.org/rfc/rfc9420.html#section-15). The encrypted object travels separately, so a delayed or missing object never blocks later messages.
 
@@ -81,7 +83,7 @@ The descriptor is the entire 130-byte MLS application payload, including the com
 
 ## Archive envelope
 
-Every recipient must have an approved [Archive key](history.md#add-encryption-and-chat). A one-key contact cannot receive an Archive. Anyone can produce an unsigned Archive for eligible recipients without creating a sender identity. Signing the Archive requires an installed working signer.
+Every recipient must have an approved [Archive key](history.md#add-working-keys). A one-key contact cannot receive an Archive. Anyone can produce an unsigned Archive for eligible recipients without creating a sender identity. Signing the Archive requires an installed working signer.
 
 **Why keep an archive header?** Alice should be able to copy one file to a new Mac and open it repeatedly offline with her matching archive private key, even if she never joined a chat. Attachments and archives use the [same file encryption](#file-chunks). Only the way a recipient obtains the file key needs to differ. MLS delivers it in a conversation. An archive carries a copy encrypted to each selected recipient in its own header. Opening the file needs no conversation, network access or per-file key database.
 

@@ -233,3 +233,11 @@ could we do that and then build upon that? but allow simple things to use the si
 ## Delegated verification of the one-key update
 
 Monitor the one-key update on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup. Keep monitoring the current head until ALL six checks finish. Do not conclude while macOS is queued. If GitHub cancels before assigning a runner, retry that job on the current head and continue monitoring. Fix in-scope failures without weakening checks, commit and push any fixes, and recheck the new head. Do not merge, deploy, or change settings. Report the verified head and each result. This prompt is already logged.
+
+## Follow-up on group messaging from the simple setup
+
+So update the v2 spec with the simple setup... then use it to build up the protocol for group messaging using it (and consider what we did in earlier v2 discussions)
+
+## Delegated verification of one-key group messaging
+
+Monitor the one-key MLS update on keys-pub/keys PR #176 with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup. Follow all six jobs on the newest head through completion, including queued macOS. Retry jobs canceled before acquiring a runner. Fix in-scope failures without weakening tests, commit and push fixes and monitor the new head again. Do not merge, deploy or change settings. Report head and results. This prompt is already logged.

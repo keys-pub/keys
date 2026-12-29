@@ -41,6 +41,9 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | 45–48 | Test salts for GitHub, GitLab, HTTPS and a new GitHub claim |
 | 49 | Fresh leaf signer for the same-device rotation in the claim example |
 | 60, 61, 62, 63 | One-key owner, later content signer and Archive recipient, HTTPS opening salt |
+| 64, 65, 66, 67 | One-key Bob and Carol, then Bob's first delegated signer and Archive key |
+| 68–73 | Alice and Bob's direct leaf signers, Alice and Carol's separate direct leaf signers, Carol's new group leaf and Bob's successor leaf |
+| 74, 75, 76 | Direct founding policy randomness, expansion invitation ID and group text ID |
 
 ### One key and one history
 
@@ -54,6 +57,22 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | RevokeClaim | 14,097 | 18,821 | A known withdrawal takes precedence over the earlier post |
 
 `oneKey.detached` signs the same `message` at the initial Create head. [Rust](claims.rs) checks its current authorization at the first two checkpoints and rejects it for new use at the last two. Historical verification still uses the first epoch. [Replay tests](history.rs) also cover retirement without installing keys, invalid first rotations, conflicting successors and attempts to return to a single key.
+
+### From three keys to a group
+
+[Follow the conversation](../groups.md#alice-bob-and-carol) with `oneKey.group` in the Swift output. Alice uses the 6,465-byte prefix of `oneKey.contact` through Claim. Bob uses the first 3,889 bytes of `bob`. Carol uses all 3,889 bytes of `carol`. The three histories authorize three independent owners. None carries an Archive key yet.
+
+| Input | Expected result |
+| --- | --- |
+| `aliceAB`, `bobAB` | Valid 2,613-byte credentials for leaves 68 and 69. Alice's issuer epoch is the Create head, even after her claim. |
+| `aliceAC`, `carolAC` | Separate credentials for another direct chat. Use this chat to carry the invitation to Carol. |
+| `invitation`, `groupID` | The 361-byte invitation binds the two-founder policy, Bob as committer and the three sorted IDs. Recompute the 48-byte group ID and keep it after expansion. |
+| `carolABC` | Carol certifies fresh leaf 72. Her existing direct leaf 71 cannot substitute for it. |
+| `text` | The 47-byte application frame contains `01 01`, the 32-byte message ID and `Hello, group!` with no newline. |
+| Complete `bob` and `bobSuccessor` | The 8,945-byte history includes Bob's first delegation via `06`. Signer 66 certifies leaf 73. Require the separate MLS handoff and approval. His ID and administrator status stay fixed. |
+| Complete `oneKey.contact` | Alice's later `02` prevents a handoff, even though the final event only revokes a claim. |
+
+The [Rust checks](chat.rs) replay these histories, verify all six leaf credentials and compare the invitation, message bytes and expected roster. They reject a former identity signer as a leaf and check sender membership, transcript selection, message-ID deduplication and UTF-8 limits on text. They use a stand-in for the MLS provider's authenticated ProposalRef. They exercise application decisions and cryptographic bindings outside MLS. No encrypted MLS transcript, group secret or private chat history is present in these public examples.
 
 ### Contact starting with working keys
 

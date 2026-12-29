@@ -299,7 +299,7 @@ const USER: u64 = 9_007_199_254_740_993;
 const GIST: &str = "abababababababababababababababab";
 
 #[test]
-fn one_key_signs_and_proves_a_site_before_enabling_encryption() {
+fn one_key_signs_and_proves_a_site_before_enabling_archive() {
     let v = fixtures();
     let data = &v["oneKey"];
     let bundle = bytes(&data["contact"]);

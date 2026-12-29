@@ -1,14 +1,18 @@
-# Keys Protocol 1
+# Keys v2 · Protocol 1
+
+**v2** names the new application and design. **Profile `01`** is its first wire format. It is still a draft.
 
 Alice creates [one key and one sigchain](history.md#start-with-one-key). She signs a file and posts a claim on GitHub. Bob can verify the signature and the signed claim offline with her contact file. He can check the public post directly. He needs no key of his own for verification.
 
-When Alice wants to receive encrypted files or chat, she can [add working keys](history.md#add-encryption-and-chat) with one event. Her ID and earlier claims stay the same. Bob compares her new checkpoint before using the new keys. Contact exchange, messaging and revocation work without a Keys account or hosted infrastructure.
+Alice and Bob can [start a private chat and add Carol](groups.md#from-one-key-to-a-group) using those same one-key identities. Each authorizes a separate MLS leaf. Messages, files and membership changes stay out of the public sigchain. No Keys account, coordinator or shared server is required.
+
+For offline owner custody or a portable Archive, Alice can [add working keys](history.md#add-working-keys) in one signed event. Her ID and earlier claims stay the same. Bob compares the new checkpoint before using the new keys.
 
 **Design decision.** Start a new protocol family with one owner key per identity, direct verification and peer delivery. The owner signs each change once. Users control which profiles to trust locally. There is no periodic check-in. The protocol has no compatibility reader, imported trust or fallback suite. This is a draft with test examples. It changes no deployed app or wire format.
 
 | Decision | Benefit | Limit |
 | --- | --- | --- |
-| [One key and one history](history.md#start-with-one-key) | Sign and manage claims immediately. Add or rotate working keys without changing the ID. | Signing directly unlocks the owner. Suspected owner compromise requires a new identity. |
+| [One key and one history](history.md#start-with-one-key) | Sign, manage claims and authorize fresh chat keys. Add or rotate working keys without changing the ID. | Signing directly unlocks the owner. Suspected owner compromise requires a new identity. |
 | [One ID for signing and encryption](history.md#one-id-for-both-roles) | Paste the self-contained ID or import a contact file to recover the public keys installed so far offline. | The short ID alone needs a saved contact. No global lookup or assurance of freshness. |
 | [Public claims](claims.md) | Sign a link to GitHub, GitLab or an HTTPS host. Revoke it through the same history, even after losing site access. | The site's response is evidence at check time. Public links expose the association and never grant personal trust. |
 | [Independent migration](transitions.md) | A new pin can be verified without using the old algorithm. | Every contact has to compare again. A disconnected user can miss a warning indefinitely. |
@@ -24,6 +28,8 @@ When Alice wants to receive encrypted files or chat, she can [add working keys](
 4. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
 
 ## Conversations
+
+Follow the [three-person walkthrough](groups.md#from-one-key-to-a-group) and [check its example bytes](conformance/README.md#from-three-keys-to-a-group). The sigchain answers who can authorize a device. MLS answers who belongs to this conversation and which keys protect the next message. The two kinds of change advance independently.
 
 A direct chat is an MLS group with two peers and stricter membership rules. [Adding a third person](groups.md#expanding-a-direct-chat) requires consent from both original participants through a normal MLS proposal and Commit. They are separate actions by distinct people. The newcomer gets no earlier conversation or file keys. Starting a separate group preserves a private thread. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) as well would require a second chat implementation and a protocol switch during expansion.
 

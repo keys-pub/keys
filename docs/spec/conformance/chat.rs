@@ -7,13 +7,12 @@ fn signed(role: &str, seed: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn authorized_leaf(state: &history::History, record: &[u8], key: &[u8]) -> bool {
-    let Some((content, _)) = state.working_keys else {
+    let Some(content) = state.active_signer() else {
         return false;
     };
     let signer = Public::decode(&content.try_into().unwrap());
     key.len() == PUBLIC_KEY
-        && key != content
-        && key != state.owner
+        && !state.installed_keys.contains(key)
         && authenticated(record, CREDENTIAL, "mls-leaf", &signer)
             == Some(
                 [state.pin.id.as_slice(), &state.working_epoch, &hash(key)]
@@ -23,7 +22,7 @@ fn authorized_leaf(state: &history::History, record: &[u8], key: &[u8]) -> bool 
 }
 
 #[test]
-fn owner_cannot_authorize_a_leaf_or_signed_archive_even_with_a_valid_signature() {
+fn active_signer_issues_leaf_credentials_but_only_a_working_signer_can_sign_archives() {
     let v = fixtures();
     let bundle = bytes(&v["oneKey"]["contact"]);
     let simple = history::replay(&bundle[..history::ONE_KEY_END]).unwrap();
@@ -34,14 +33,23 @@ fn owner_cannot_authorize_a_leaf_or_signed_archive_even_with_a_valid_signature()
     for h in [&simple, &extended] {
         for seed in [60, 61] {
             let signer = signing(seed);
-            let expected = h.working_keys.is_some() && seed == 61;
+            let is_issuer = (h.working_keys.is_none() && seed == 60)
+                || (h.working_keys.is_some() && seed == 61);
             let credential = signed(
                 "mls-leaf",
                 seed,
                 &[h.pin.id.as_slice(), &h.working_epoch, &hash(&leaf)].concat(),
             );
             assert!(authenticated(&credential, CREDENTIAL, "mls-leaf", &signer).is_some());
-            assert_eq!(authorized_leaf(h, &credential, &leaf), expected);
+            assert_eq!(authorized_leaf(h, &credential, &leaf), is_issuer);
+            let wrong_role = sign_test(seed, "content", &credential[..CREDENTIAL - SIG]);
+            assert!(!authorized_leaf(h, &wrong_role, &leaf));
+            let reused = signed(
+                "mls-leaf",
+                seed,
+                &[h.pin.id.as_slice(), &h.working_epoch, &hash(h.owner)].concat(),
+            );
+            assert!(!authorized_leaf(h, &reused, h.owner));
             let archived = signed(
                 "content",
                 seed,
@@ -59,7 +67,7 @@ fn owner_cannot_authorize_a_leaf_or_signed_archive_even_with_a_valid_signature()
             assert!(authenticated(&archived, TRAILER, "content", &signer).is_some());
             assert_eq!(
                 authorized_signature(h, message, &archived, 1, binding),
-                expected
+                is_issuer && h.working_keys.is_some()
             );
         }
     }
@@ -155,6 +163,35 @@ fn direct_package_matches_one_inviter_and_one_welcome() {
     }
 }
 
+// Compare the authenticated type-05 bytes with the approved invitation and the
+// provider-verified outcome. The joiner does not know the parent's secrets.
+fn agreed_expansion(
+    raw: &[u8],
+    invitation_id: [u8; 32],
+    founders: [HashBytes; 2],
+    group: HashBytes,
+    signer: HashBytes,
+    ids: &[HashBytes],
+) -> bool {
+    if raw.len() != 361
+        || ids.len() != 3
+        || !ids.is_sorted_by(|a, b| a < b)
+        || founders[0] >= founders[1]
+        || !founders.contains(&signer)
+        || !founders.iter().all(|id| ids.contains(id))
+    {
+        return false;
+    }
+    let (header, body) = raw.split_at(36);
+    let (policy, outcome) = body.split_at(131);
+    header == [&[VERSION, 5][..], &invitation_id, &131u16.to_be_bytes()].concat()
+        && policy[..2] == [VERSION, 0]
+        && policy[34] == 2
+        && policy[35..] == founders.concat()
+        && hash(&input("mls-group", policy)) == group
+        && outcome == [signer.as_slice(), &3u16.to_be_bytes(), &ids.concat()].concat()
+}
+
 #[test]
 fn expansion_invitation_matches_the_agreed_welcome() {
     let v = fixtures();
@@ -171,19 +208,9 @@ fn expansion_invitation_matches_the_agreed_welcome() {
     // Match only this authenticated, approved invitation and a provider-verified
     // Welcome. Carol knows the agreed signer but cannot inspect the parent epoch.
     let matches = |raw: &[u8], group: HashBytes, signer: HashBytes, ids: &[HashBytes]| {
-        if raw.len() != 361 || ids.len() != 3 || !ids.is_sorted_by(|a, b| a < b) {
-            return false;
-        }
-        let (header, body) = raw.split_at(36);
-        let (policy, outcome) = body.split_at(131);
-        header == [&[VERSION, 5][..], &[35; 32], &131u16.to_be_bytes()].concat()
-            && policy[..2] == [VERSION, 0]
-            && policy[34] == 2
-            && policy[35..] == founders.concat()
-            && hash(&input("mls-group", policy)) == group
-            && signer == author
+        signer == author
             && ids == roster
-            && outcome == [signer.as_slice(), &3u16.to_be_bytes(), &ids.concat()].concat()
+            && agreed_expansion(raw, [35; 32], founders, group, signer, ids)
     };
     let approved = |raw: &[u8]| matches(raw, parent.group, author, &roster);
     assert!(approved(&invitation));
@@ -214,6 +241,20 @@ fn a_planned_rotation_binds_the_next_leaf_to_the_verified_owner_and_epoch() {
     let matches = |next: &history::History, record: &[u8], key: &[u8]| {
         history::planned_successor(&parent, next) && authorized_leaf(next, record, key)
     };
+    // Even a currently valid issuer cannot turn a previous content signer into a leaf.
+    let prior = signing(41).encode();
+    let reused = signed(
+        "mls-leaf",
+        43,
+        &[
+            parent.pin.id.as_slice(),
+            &at(4).working_epoch,
+            &hash(&prior),
+        ]
+        .concat(),
+    );
+    assert!(authenticated(&reused, CREDENTIAL, "mls-leaf", &signing(43)).is_some());
+    assert!(!matches(&at(4), &reused, &prior));
     assert!(matches(&at(4), &credential, &leaf));
     assert!(matches(&at(6), &credential, &leaf)); // Later claims do not change the working epoch.
     assert!(!matches(&at(3), &credential, &leaf));
@@ -343,6 +384,178 @@ mod expansion {
                 next_kind: GROUP,
             },
         )
+    }
+
+    #[test]
+    fn one_sigchain_per_person_from_direct_to_group_and_delegation() {
+        use super::{
+            agreed_expansion, authorized_leaf, bytes, fixtures, history, ordering, signing,
+        };
+        let examples = fixtures();
+        let g = &examples["oneKey"]["group"];
+        let a = bytes(&examples["oneKey"]["contact"]);
+        let b = bytes(&g["bob"]);
+        let c = bytes(&g["carol"]);
+        let simple = |raw: &[u8]| history::replay(&raw[..history::ONE_KEY_END]).unwrap().pin;
+        let alice = history::replay(&a[..6465]).unwrap(); // A claim after Create.
+        let bob = history::replay(&b[..history::ONE_KEY_END]).unwrap();
+        let carol = history::replay(&c).unwrap();
+        assert_eq!((b.len(), c.len()), (8945, 3889));
+        for state in [&alice, &bob, &carol] {
+            assert!(state.working_keys.is_none());
+            assert_eq!(state.active_signer(), Some(state.owner));
+            assert!(state.signer(1).is_none());
+        }
+        let [aid, bid, cid] = [simple(&a).id, simple(&b).id, simple(&c).id];
+        assert_eq!(alice.pin.id, aid);
+        assert_eq!(alice.working_epoch, simple(&a).head);
+        assert_ne!(alice.pin.head, alice.working_epoch);
+        let matches = |h: &history::History, name: &str, seed| {
+            authorized_leaf(h, &bytes(&g[name]), &signing(seed).encode())
+        };
+        for (h, name, seed) in [
+            (&alice, "aliceAB", 68),
+            (&bob, "bobAB", 69),
+            (&alice, "aliceAC", 70),
+            (&carol, "carolAC", 71),
+            (&carol, "carolABC", 72),
+        ] {
+            assert!(matches(h, name, seed));
+            assert!(!matches(h, name, seed + 1));
+        }
+        assert!(!matches(&bob, "aliceAB", 68));
+        assert!(!matches(&carol, "carolAC", 72));
+        let mut founders = [aid, bid];
+        founders.sort();
+        let group_id = bytes(&g["groupID"]).try_into().unwrap();
+        let direct = Audience {
+            id: group_id,
+            epoch: 1,
+            kind: DIRECT,
+            members: founders.to_vec(),
+        };
+        // Placeholder for the exact ProposalRef returned by the MLS provider.
+        let reference = [7; HASH_LEN];
+        let add = PendingAdd {
+            id: direct.id,
+            epoch: direct.epoch,
+            proposer: aid,
+            entrant: cid,
+            reference,
+        };
+        let commit = Commit {
+            author: bid,
+            reference: Some(reference),
+            next_kind: GROUP,
+        };
+        assert!(expand(
+            &direct,
+            add,
+            Commit {
+                author: aid,
+                ..commit
+            }
+        )
+        .is_none());
+        let mut joined = expand(&direct, add, commit).unwrap();
+        joined.members.sort();
+        let invite = bytes(&g["invitation"]);
+        let agrees = |signer, audience: &Audience| {
+            agreed_expansion(
+                &invite,
+                [75; 32],
+                founders,
+                audience.id,
+                signer,
+                &audience.members,
+            )
+        };
+        assert!(agrees(bid, &joined));
+        assert!(!agrees(aid, &joined));
+        assert!(!agrees(bid, &direct));
+        assert_eq!(
+            (joined.id, joined.epoch, joined.kind),
+            (direct.id, 2, GROUP)
+        );
+        assert_ne!(direct, joined); // A draft prepared for the pair needs fresh approval.
+        for author in [aid, bid, cid] {
+            assert_eq!(
+                ordering::can_administer(&founders, &joined.members, author),
+                author != cid
+            );
+        }
+        let payload = bytes(&g["text"]);
+        assert_eq!(
+            payload,
+            [&[super::VERSION, 1][..], &[76; 32], b"Hello, group!"].concat()
+        );
+        // Only Bob signs a history event to delegate. The MLS handoff is separate.
+        let delegated = history::replay(&b).unwrap();
+        assert!(history::planned_successor(&bob, &delegated));
+        assert_eq!(delegated.pin.id, bid);
+        assert!(!matches(&delegated, "bobAB", 69));
+        assert!(!matches(&bob, "bobSuccessor", 73));
+        assert!(matches(&delegated, "bobSuccessor", 73));
+        assert!(ordering::can_administer(
+            &founders,
+            &joined.members,
+            delegated.pin.id
+        ));
+        let replacement = history::replay(&a).unwrap(); // Includes a 02, followed by a withdrawal.
+        assert!(!history::planned_successor(&alice, &replacement));
+        assert!(!matches(&replacement, "aliceAB", 68));
+        assert_eq!((alice.pin.sequence, carol.pin.sequence), (2, 1));
+    }
+
+    // The MLS provider has authenticated the sender, parent context and generation.
+    // Here we check the inner type, membership boundary and application deduplication.
+    #[test]
+    fn text_is_delivered_once_to_the_approved_audience() {
+        use std::collections::BTreeSet;
+        let fixture = super::fixtures();
+        let payload = super::bytes(&fixture["oneKey"]["group"]["text"]);
+        let (direct, add, commit) = example();
+        let group = expand(&direct, add, commit).unwrap();
+        let transcript = [27; HASH_LEN];
+        let mut seen = BTreeSet::new();
+        let mut deliver = |audience: &Audience, confirmed: HashBytes, sender, raw: &[u8]| {
+            if *audience != group
+                || confirmed != transcript
+                || !group.members.contains(&sender)
+                || !(35..=34 + 65_535).contains(&raw.len())
+                || raw[..2] != [super::VERSION, 1]
+            {
+                return None;
+            }
+            let id: [u8; 32] = raw[2..34].try_into().ok()?;
+            let text = std::str::from_utf8(&raw[34..]).ok()?;
+            seen.insert((audience.id, sender, id))
+                .then(|| text.to_owned())
+        };
+        assert_eq!(deliver(&direct, transcript, ALICE, &payload), None);
+        assert_eq!(deliver(&group, [28; HASH_LEN], ALICE, &payload), None);
+        assert_eq!(deliver(&group, transcript, [4; HASH_LEN], &payload), None);
+        assert_eq!(deliver(&group, transcript, ALICE, &payload[..34]), None);
+        for index in [0, 1, 34] {
+            let mut bad = payload.clone();
+            bad[index] = 255;
+            assert_eq!(deliver(&group, transcript, ALICE, &bad), None);
+        }
+        assert_eq!(
+            deliver(&group, transcript, ALICE, &payload).as_deref(),
+            Some("Hello, group!")
+        );
+        assert_eq!(deliver(&group, transcript, ALICE, &payload), None);
+        // A different authenticated sender owns a different message-ID space.
+        assert!(deliver(&group, transcript, CAROL, &payload).is_some());
+        let mut large = payload[..34].to_vec();
+        large.resize(34 + 65_536, b'x');
+        assert_eq!(deliver(&group, transcript, BOB, &large), None);
+        large.pop();
+        assert_eq!(
+            deliver(&group, transcript, BOB, &large).unwrap().len(),
+            65_535
+        );
     }
 
     #[test]
