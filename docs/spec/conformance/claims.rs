@@ -4,12 +4,12 @@ use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
 use serde_json::json;
 
-const MIN_FULL: usize = text_size(history::ONE_KEY_END);
+const MIN_FULL: usize = text_size(CREATED_END);
 const MAX_FULL: usize = text_size(MAX_BUNDLE);
 const MAX_OPENING: usize = 287;
 const MAX_POST: usize = 7 * 1024 * 1024;
 const MAX_GIST: usize = 1_000_000;
-const MARKER: &str = "keys.pub/1/claim ";
+const MARKER: &str = "keys.pub/2/claim ";
 
 const fn text_size(bundle: usize) -> usize {
     89 + ((bundle - ID_LEN) * 4).div_ceil(3)
@@ -37,39 +37,39 @@ fn with_full<T>(text: &str, inspect: impl FnOnce(&History) -> Option<T>) -> Opti
 }
 
 #[test]
-fn one_pasted_id_reconstructs_both_working_keys_offline() {
-    assert_eq!((MIN_FULL, MAX_FULL), (5211, 6901595));
+fn full_contact_reconstructs_independent_keys_offline() {
+    assert_eq!((MIN_FULL, MAX_FULL), (7249, 7334533));
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
     let first = full(&bundle[..CREATED_END]);
-    let second = full(&bundle[..history::ROTATED_END]);
-    assert_eq!(first.len(), 8581);
+    let second = full(&bundle[..history::ENDS[1]]);
+    assert_eq!(second.len(), 14409);
     assert_eq!(first[..88], second[..88]);
     assert_ne!(first, second);
-    for (text, seed) in [(&first, 4), (&second, 19)] {
-        with_full(text, |h| {
+    for n in 1..=11 {
+        let text = full(&bundle[..history::ENDS[n - 1]]);
+        assert_eq!(first[..88], text[..88]);
+        with_full(&text, |h| {
             assert_eq!(h.owner, signing(1).encode().as_slice());
-            let (signer, archive) = h.working_keys?;
-            let public = Public::decode(&signer.try_into().ok()?);
-            let recipient = <Wing as Kem>::PublicKey::from_bytes(archive).ok()?;
-            assert_eq!(public.encode(), signing(seed).encode());
-            assert_eq!(
-                recipient.to_bytes(),
-                Wing::sk_to_pk(&wing(seed + 1)).to_bytes()
-            );
-            let signature = bytes(&v["detached"]);
-            assert_eq!(
-                authenticated(&signature, TRAILER, "content", &public).is_some(),
-                seed == 4
-            );
+            assert_eq!(h.pin.sequence, n as u64);
+            if (4..=6).contains(&n) {
+                assert_eq!(
+                    h.signer(&h.heads[1], history::DOCUMENT)?,
+                    signing(4).encode().as_slice()
+                );
+                assert_eq!(
+                    h.a2(&h.heads[3])?,
+                    Wing::sk_to_pk(&wing(5)).to_bytes().as_slice()
+                );
+            }
+            if n >= 7 {
+                assert!(h.signer(&h.heads[1], history::DOCUMENT).is_none());
+                assert!(h.a2(&h.heads[3]).is_none());
+            }
             Some(())
         })
         .unwrap();
     }
-    assert_eq!(
-        with_full(&full(&bundle), |h| h.working_keys.map(|_| ())),
-        None
-    );
     let wrong = display_id("ksig", &bundle[..ID_LEN].try_into().unwrap());
     // Even a valid 88-character prefix must not rescue a damaged full form.
     for bad in [
@@ -169,7 +169,7 @@ fn parse_opening(data: &[u8]) -> Option<Site> {
 }
 
 fn commitment(owner: &HashBytes, opening: &[u8]) -> HashBytes {
-    hash(&input("claim", &[&owner[..], &[VERSION], opening].concat()))
+    hash(&input("claim", &[&owner[..], &[I2], opening].concat()))
 }
 
 fn post(contact: &[u8], opening: &[u8]) -> String {
@@ -284,7 +284,7 @@ fn snippet(id: u64, before: &Value, after: &Value) -> Option<Site> {
 }
 
 // Cumulative signed history sizes for the eight Swift records.
-pub(super) const ENDS: [usize; 8] = [6417, 8993, 11569, 14145, 19201, 21777, 24353, 26881];
+pub(super) const ENDS: [usize; 8] = [5418, 8883, 12348, 15813, 21183, 24648, 28113, 31530];
 
 fn examples() -> (Vec<u8>, [Vec<u8>; 4]) {
     let v = fixtures();
@@ -299,75 +299,39 @@ const USER: u64 = 9_007_199_254_740_993;
 const GIST: &str = "abababababababababababababababab";
 
 #[test]
-fn one_key_signs_and_proves_a_site_before_enabling_archive() {
-    let v = fixtures();
-    let data = &v["oneKey"];
-    let bundle = bytes(&data["contact"]);
-    let signed = bytes(&data["detached"]);
-    let message = v["message"].as_str().unwrap().as_bytes();
-    let start = &bundle[..history::ONE_KEY_END];
-    let claimed = &bundle[..6465];
-    let extended = &bundle[..11521];
-    let full_start = full(start);
+fn claims_do_not_delegate_or_reinstate_document_signing() {
+    let (bundle, openings) = examples();
+    let site = Site::Https("example.org".into());
+    let direct = replay(&bundle[..ENDS[3]]).unwrap();
+    let granted = replay(&bundle[..ENDS[4]]).unwrap();
+    let withdrawn = replay(&bundle[..ENDS[5]]).unwrap();
     assert_eq!(
-        (start.len(), full_start.len(), bundle.len()),
-        (3889, 5211, 14097)
+        direct.signer(&direct.heads[0], history::DOCUMENT),
+        Some(direct.owner)
     );
-    assert!(with_full(&full_start[..MIN_FULL - 1], |_| Some(())).is_none());
-    let initial = replay(start).unwrap();
-    let claim = replay(claimed).unwrap();
-    let pair = replay(extended).unwrap();
-    let revoked = replay(&bundle).unwrap();
-    let zero = [0; HASH_LEN];
-    assert_eq!(compare(&initial, &claim), Change::ClaimsOnly);
-    assert_eq!(compare(&claim, &pair), Change::ReviewRotation);
-    assert_eq!(compare(&pair, &initial), Change::Older);
-    assert!(!history::planned_successor(&claim, &pair));
-    assert_eq!(compare(&pair, &revoked), Change::ClaimsOnly);
-    for (contact, size) in [
-        (start, 5211),
-        (claimed, 8645),
-        (extended, 15387),
-        (&bundle[..], 18821),
-    ] {
-        let id = full(contact);
-        assert_eq!(id.len(), size);
-        assert_eq!(id[..88], full_start[..88]);
-        with_full(&id, |h| {
-            let direct = h.pin.sequence <= 2;
-            assert_eq!(h.working_keys.is_none(), direct);
-            assert_eq!(h.working_epoch == initial.pin.head, direct);
-            assert_eq!(h.signer(0)? == h.owner, direct);
-            assert_eq!(h.signer(1).is_none(), direct);
-            assert!(h.signer(2).is_none());
-            assert_eq!(authorized_signature(h, message, &signed, 0, zero), direct);
-            assert!(!authorized_signature(h, b"changed", &signed, 0, zero));
-            assert!(!authorized_signature(h, message, &signed, 1, zero));
-            Some(())
-        })
-        .unwrap();
+    assert_eq!(direct.signer(&direct.heads[0], history::CHAT), None);
+    for h in [&granted, &withdrawn] {
+        assert_eq!(h.signer(&direct.heads[0], history::DOCUMENT), None);
+        assert_eq!(
+            h.signer(&granted.pin.head, history::CHAT),
+            Some(signing(43).encode().as_slice())
+        );
+        let text = post(&bundle[..ENDS[3]], &openings[2]);
+        assert_eq!(
+            check(&text, Some(h), Some(&site)),
+            Some((Status::Active, Some(true)))
+        );
     }
-    let site = Site::Https("example.net".into());
-    let text = post(claimed, &bytes(&data["opening"]));
-    assert_eq!(check(&text, None, None), Some((Status::Active, None)));
-    assert_eq!(
-        check(&text, Some(&pair), Some(&site)),
-        Some((Status::Active, Some(true)))
-    );
-    assert_eq!(
-        check(&text, Some(&revoked), Some(&site)),
-        Some((Status::Revoked, None))
-    );
 }
 
 #[test]
 fn github_matches_the_specific_account_and_post() {
     let (bundle, openings) = examples();
     let text = post(&bundle[..ENDS[1]], &openings[0]);
-    assert_eq!(text.len(), 12141);
+    assert_eq!(text.len(), 11994);
     assert_eq!(
         URL.encode(commitment(&identity_id(&signing(40)).0, &openings[0])),
-        "RwKvTbqDj5yASupZr8KMESoul2I__ZHMaYhtewWxu_Mnoi2vv7y4r7m-Ce3eAydg"
+        "LmQFPWo0PLfUNewbsd0KZR6BQZr61d1JiM6zn12EerPZoi5dx0Zd72ohymlQ475N"
     );
     let data = json!({
         "id":GIST,"public":true,"owner":{"type":"User","login":"Alice","id":USER},
@@ -455,20 +419,20 @@ fn a_stale_or_reissued_post_cannot_undo_a_withdrawal() {
     let (bundle, openings) = examples();
     assert_eq!(bundle.len(), ENDS[7]);
     let states = ENDS.map(|end| replay(&bundle[..end]).unwrap());
-    let [created, claimed, _, all, rotated, withdrawn, reissued, retired] = &states;
-    assert_eq!(compare(created, all), Change::ClaimsOnly);
-    assert_eq!(created.working_epoch, all.working_epoch);
+    let [created, claimed, _, all, enrolled, withdrawn, reissued, retired] = &states;
+    assert_eq!(compare(created, all), Change::Extension);
+    assert!(!all.delegated);
     assert_ne!(created.pin, all.pin);
-    assert_eq!(compare(all, withdrawn), Change::ReviewRotation);
-    assert_eq!(compare(rotated, reissued), Change::ClaimsOnly);
+    assert_eq!(compare(all, withdrawn), Change::Extension);
+    assert_eq!(compare(enrolled, reissued), Change::Extension);
     assert_eq!(compare(claimed, retired), Change::Retire);
-    assert_eq!(reissued.working_epoch, rotated.pin.head);
+    assert_eq!(reissued.devices, enrolled.devices);
     let old = post(&bundle[..ENDS[1]], &openings[0]);
     let notice = post(&bundle[..ENDS[5]], &openings[0]);
     let fresh = post(&bundle[..ENDS[6]], &openings[3]);
     let site = Site::GitHub(USER, "alice".into(), GIST.into());
     let matched = Some((Status::Active, Some(true)));
-    assert_eq!(check(&old, Some(rotated), Some(&site)), matched);
+    assert_eq!(check(&old, Some(enrolled), Some(&site)), matched);
     assert_eq!(
         check(&notice, Some(claimed), None),
         Some((Status::Revoked, None))
@@ -497,7 +461,7 @@ fn a_valid_owner_signature_still_requires_a_valid_claim_transition() {
         let pin = replay(base).unwrap().pin;
         let p = [
             pin.id.as_slice(),
-            &[VERSION],
+            &[I2],
             &(pin.sequence + 1).to_be_bytes(),
             &pin.head,
             &[op],
@@ -541,7 +505,7 @@ fn only_authenticated_openings_are_decoded() {
     for suffix in ["=", "\r", " ", "\n\n", "\ncomment", "\t"] {
         reject(&format!("{text}{suffix}"));
     }
-    reject(&text.replacen("/1/", "/2/", 1));
+    reject(&text.replacen("/2/", "/1/", 1));
     reject(&post(&good[..CREATED_END], raw));
     reject(&post(good, &openings[1]));
     reject(&post(good, &[0; MAX_OPENING + 1]));

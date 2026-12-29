@@ -1,87 +1,74 @@
-# Replacing a cryptographic profile
+# Changing algorithms without a central switch
 
-**A replacement is a new contact verification.** Bob gives Alice a new bundle. Alice checks it against Bob's trusted display and approves the change on her own device. The procedure also works if neither device is online and the old verifier no longer works.
+A broken chat implementation, a lost device and a loss of confidence in the identity hash call for different responses. First identify which checks can still be trusted. Stop affected operations locally. Preserve independent evidence and require fresh verification at the boundary that failed. This applies equally to a conventional result, AI-assisted research, a bad provider or a compromised update.
 
-| Event | Action |
+## Format registry
+
+The protocol family is **Keys.pub Protocol 2**. It has four independent one-byte registries. The initial draft entry in each is hex `02`. Equality of those numbers has no meaning. Codes `00` and `01` never select earlier readers. Reserved absent values in a specific field, such as the unsigned Archive marker, have only their stated meaning.
+
+| Family | Draft entry | Authenticated selection | Other inputs required |
+| --- | --- | --- | --- |
+| Identity I2 | `02` | ID derivation, history prefix, commitments and enrollment proof | SHA-384 and ML-DSA-65 |
+| Document S2 | `02` | Signed record after K, followed by I2 | I2 for authority, ML-DSA-65 and SHA-384 |
+| Archive A2 | `02` | Recipient grant and Archive header after magic, followed in the header by `00` or S2 | Hybrid HPKE, SHA-384 and chunk AEAD. I2 for new recipients. S2 for signed contents. |
+| Chat C2 | `02` | Policy, credential, signed package extensions, GroupContext, application payload and Commit class | I2, MLS 1.0 with proposed suite `0x0020`, SHA-384 and attachment AEAD |
+
+Implement only these reviewed combinations. The registry identity is part of each typed dispatch. The document and credential each carry their own format followed by the issuer format. The content domain and signed mode distinguish documents from Archive interiors. The authenticated Archive header and slot context cover its exact selection. The policy hash pins the chat format into the group ID. An MLS or HPKE algorithm code is never an application format. Never infer a combination from similar key sizes, a text marker, a peer preference or which verification succeeds.
+
+A future change to parsing, cryptographic inputs, authority or acceptance rules needs a new entry in the affected registry and an explicit review of every cross-format combination. No arbitrary algorithm lists, peer negotiation, dual interpretation or trial decryption. Unknown formats are unavailable. Reject unknown identity events. A bounded Archive public key in an understood [GrantArchive](history.md#state-transitions) is opaque to an I2 reader. Recording a grant or revocation never requires invoking an unavailable KEM. No assumption that a future algorithm will fit an existing envelope.
+
+### Dependency inventory
+
+Track dependencies by operation, including shared libraries, hardware providers, storage, software signatures, transport authentication and recovery media. Maintain the mapping locally so it can be used without loading suspect code. Follow [NIST's crypto agility guidance](https://csrc.nist.gov/pubs/cswp/39/upd1/considerations-for-achieving-crypto-agility/final).
+
+| Concern | Minimum affected work |
 | --- | --- |
-| First working pair | Use `02` by default, or `06` for [trusted continuity](groups.md#rotating-on-the-same-device) in existing chats. Compare the new checkpoint. If the sole signing key may have been exposed, follow owner replacement instead. |
-| Routine working-key rotation | The owner signs the [next event](history.md#3-state-transitions-and-recovery). The ID stays the same. [Planned rotation](groups.md#rotating-on-the-same-device) can update existing conversations on a trusted device. |
-| Lost or exposed owner key | Stop using that identity. Independently verify a fresh one, even within the same profile. |
-| Planned profile change | Install the reviewed successor and compare the new identity. Retire the old one while safe. |
-| Loss of confidence in an algorithm | Block affected profiles locally. Verify fresh keys independently under an unaffected profile. |
+| A C2-only implementation or framing defect | Stop C2 and related transfers. Preserve independently safe I2 contacts, documents and Archives. |
+| A2-only wrapping defect | Stop A2 recipient selection, sealing and ordinary opening. Preserve unaffected identity and chat operations. |
+| ML-DSA-44-specific issue | Reassess C2 leaf authentication. Distinguish a particular parameter set from a shared algorithm or implementation. |
+| ML-DSA-65 or a shared signing component | Stop affected grants, documents, claims, introductions and dependent conversations. Evaluate the whole signature family and software trust path. |
+| X-Wing, its components, shared HPKE or chunk provider | Review both C2 and A2. A hybrid construction does not obviate that review. Do not silently remove a component. |
+| SHA-384 | IDs, contact links, commitment openings, fingerprints, signed document digests, credential bindings, policy IDs, MLS hashes, HKDF-SHA384 and file bindings all require assessment. If their safety is uncertain stop all four. |
 
-These rules take precedence over ordinary identity, messaging, file and recovery rules. A disconnected user may miss a warning or retirement indefinitely. No new profile is assigned yet.
-
-## One version, one profile
-
-Version `01` fixes all algorithms, domains, lengths and acceptance rules. Changing even one of those after the profile is frozen for release requires a new reviewed profile. Keep the verifier for each profile isolated. No remote algorithm selection, trial decoding, downgrade on failure, or hash substitution inside an existing object. A larger digest alone cannot supply a trusted migration path.
-
-Use the pinned profile, media type or explicit import choice to select exactly one installed reader. Check its internal version and authentication. A future profile needs distinct text prefixes and unambiguous file identification. It need not put its version at byte 48. Never search for a plausible version inside arbitrary bytes. Store profile and object type alongside every key, pin, checkpoint, outbox item, group, archive and verification result.
-
-Maintain a release inventory of every dependency, including transitive uses inside providers. Track the affected security property, affected versions, owners, dependencies of the recovery path and the earliest period in doubt. This follows [NIST's guidance on crypto agility](https://csrc.nist.gov/pubs/cswp/39/upd1/considerations-for-achieving-crypto-agility/final) and [RFC 7696 §2.4](https://www.rfc-editor.org/rfc/rfc7696.html#section-2.4).
-
-| Where wire profile `01` uses SHA-384 | What needs review or replacement |
-| --- | --- |
-| Identity and signer IDs, history heads and epochs | Pin comparison, key authorization, replay and retirement |
-| Claim commitments and self-contained IDs | Owner, service, account, post, withdrawal and prefix checks |
-| Content, leaf key and ciphertext hashes | Attribution of files, archive signatures, KeyPackages and attachments |
-| MLS group policy, transcript, references and HKDF | Membership, message authentication, key schedule and pending welcomes |
-| Archive HPKE with HKDF-SHA384 and file bindings | Key wrapping, signed headers, chunk context and previously distributed copies |
-| Vaults, backups, TLS, software signing and provider dependencies | Inspect the actual deployment separately. Do not assume these layers are unaffected. |
-
-A concern about one hash property does not establish that other uses, including HKDF, have failed. If safe uses cannot be separated confidently, **block the affected profile locally**. Never claim that previously sent data is necessarily exposed or necessarily safe.
+Changing a parameter set alone cannot solve a family-wide failure. Even a distinct provider can share compromised update or hardware dependencies. Never rely on an affected digest to authenticate its own replacement.
 
 ## Local policy
 
-Each installed profile is **allowed** or **blocked** on this device. An allowed profile remains usable under its normal rules without renewal. Elapsed time, clock changes, loss of connectivity and other people's choices cannot change this setting. An unsupported profile is unavailable. Never let a peer select a fallback.
+Each installed format and dependency has a local permission and monotonically increasing revision. Effective permission is the intersection of supported reviewed combinations, allowed dependencies, operation-specific rules and contact decisions. An unavailable provider never triggers fallback. Offline duration cannot expire permission. Package lifetimes and attachment retention are object-specific.
 
-- **Advisories are information.** The user may learn about a concern through researchers, software release notes, an offline copy or a contact. Check the evidence through independent sources. No advisory, signature, imported file or message can change local policy, install code or select a new pin. The protocol defines no advisory wire format or polling service.
-- **Block locally.** Accept an explicit authenticated local action using the installed profile identifier. It must work without running that profile's cryptography, consulting a clock or looking up an identity. Cancel pending approvals, sends, transfers, claim operations and retries for that profile. Suppress trusted results and forbid new uses. Preserve access to unaffected profiles and [limited recovery](#existing-files-and-signatures). A block makes no statement to other devices. Apply it separately on each device.
-- **Review before resuming.** After a false alarm, require an explicit, separately authenticated local decision based on independent review. Never reactivate a retired identity, revert a migrated contact, reinstate disputed trust or reuse pending work. If confidence has been lost, leave the profile blocked.
-- **Separate scope.** A verified retirement closes one identity. A compromised owner should normally cause that identity alone to be quarantined. Neither action affects unrelated contacts.
+- **Advisories are information.** Review evidence from independent sources. A file, signed announcement, website, update notice, owner or contact cannot change this decision on a peer. No kill switch, polling service, standing witnesses, clock lease or required connectivity.
+- **Block on this device.** Explicit authenticated local action by registry and version, dependency or affected identity. It must work with the old provider absent, without recomputing a fingerprint or consulting a remote authority. Suppress trusted results. Cancel dependent operations and retry handles. Mark blocked conversations closed to new traffic, remove queued releases and pending attachment secrets. Keep independent capabilities available. Notify other devices through user-selected routes. They can miss a warning indefinitely.
+- **Undo requires review.** An authenticated false-alarm decision can re-enable a reviewed component. It cannot resume abandoned live secrets, roll back an owner, erase tombstones, unsupersede contacts or revive stale approvals. For actual loss of trust leave it blocked.
 
 ### Commit and restore
 
-1. Maintain a local revision for each profile. Advance it on every policy change. If storage fails or the revision would wrap, deny new use until safe recovery. Bind prepared work to the relevant profile revisions, identity and roster checkpoints, and session. A two-profile decision checks both revisions. Check before private key use and again immediately before committing, releasing data or retrying. Serialize release with local policy changes. A block followed by permission still invalidates earlier confirmations. Bytes already released cannot be recalled.
-2. Persist local policy, owner journals, retired or superseded identities, observed and compared checkpoints, claim withdrawals, conflicts and the minimum accepted profile for each migrated contact. Protect these records against rollback separately from restorable vault data. Commit each decision atomically. Never relax a block, lower a contact's accepted profile or resurrect an earlier key from a backup.
-3. A backup cannot prove it is current. If protected state is missing or inconsistent, withhold new trust and signing for affected records. Re-establish policy locally, compare contact checkpoints again and follow the [owner recovery rules](history.md#loss-or-theft). A clean install may create unrelated new local identities offline.
+1. Every preparation captures revisions of **all** dependencies, session generation, exact identity and grant selections, input, audience and checkpoint. Recheck under the same serialization as policy changes before private-key use, commit, output, display and retry. A block followed by re-enable still invalidates prior work. A failed write, uncertain state or saturated revision denies affected operations. Bytes already released remain outside control.
+2. Persist blocks, supersession and retired records, exact key pins, fork evidence, credentials and approvals, observed heads, withdrawals, owner journal and completed migrations against rollback separately from ordinary restorable vault contents. For each purpose persist accepted successor bindings and explicit exclusions. Never order versions by numeric comparison alone. An earlier file cannot silently reinstall an excluded format or key.
+3. If state cannot be proven current after restore, hold affected decisions. Re-establish policy locally, compare again, rebuild applicable trust and follow [writer recovery](devices.md#one-writer). Never restore MLS secrets, reservations, pending attachments or a stale writer as live. Reinstallation is no evidence of freshness. New unrelated identities can be created on a clean device.
 
-### Software updates
+## Changing one purpose
 
-An owner can install a reviewed successor in advance or obtain it later, including on removable media. Authenticate the actual software through a trusted path independent of any affected primitives and prevent rollback. Keep an offline recovery procedure. Installation adds support for new formats. It cannot itself constitute consent to replace an identity, reset a block or repin a contact. A compromised installer could replace the verifier itself. If the software, provider or device is in doubt, recover on a clean device with independently verified software.
+Install an independently reviewed implementation with authenticated distribution and rollback prevention. Removable media is sufficient. Check the actual software and provider through a route independent of any weakened primitive. If those dependencies are uncertain, use a clean device. Software availability never repins a contact.
+
+- **Document only.** A future signer format explicitly compatible with an unaffected identity and grant can be used after local approval. Keep historical signatures in their own format. Recompute a signature only from verified originals with deliberate new intent.
+- **Archive only.** Generate fresh recipient material, grant it under the new selector if supported by the identity format, compare the new grant and retire affected grants for future use. Re-encrypt only independently trusted originals to selected recipients. Earlier ciphertext retains its earlier exposure. Do not auto-wrap an existing file key.
+- **Chat only.** Verify unaffected owners and device grants. Agree the new format and exact audience over an independent route. Create a fresh MLS group ID with new device packages, consents and keys under the new rules. Confirm the outcome, close the old group to sends and record a local boundary. Do not export ratchets, propagate old messages or reopen the old format. Retaining the owner pins is safe only when their dependencies are unaffected. Ordinary device change and partition repair within C2 do not require this migration.
+
+No successor format is allocated by these procedures. A future policy that cannot preserve a boundary must replace the larger affected unit. A contact's ID survives a chat or file change only when the identity contract remains safe and supported.
 
 ## Replacing an identity
 
-Use the ordinary [contact exchange](history.md#4-contact-exchange) for all replacements. There is no redirect, chain of inherited trust or continuity certificate. A planned change and an emergency differ only in what remains safe to do with the old identity.
+A changed owner, owner compromise, unresolved history conflict or loss of trust in I2 requires a new identity. This works even with the old cryptographic code completely disabled.
 
-1. **Create.** Bob creates a fresh owner on a clean device, adds independent working keys if needed, tests recovery and exports the new identity's bundle. For an algorithm change use a newer, reviewed profile. For replacement in the same profile require a different owner key and ID. Never allow downgrade.
-2. **Verify.** Alice selects the exact saved entry to replace and replays the new bundle under its own allowed profile. Reject a conflicting, retired or previously superseded destination. Independently compare the new profile, complete ID, sequence and full head. A familiar label, the old chat or an old signature cannot confirm the new keys.
-3. **Confirm locally.** Bind approval to the saved entry, destination checkpoint and both local policy revisions. The source may be blocked. Use its saved data only to identify the entry, without invoking the affected cryptography. Atomically record the independent pin, mark the old entry historical and invalidate old pending work. Do not merge conversations, change recipients of queued data or override another pin.
-4. **Finish.** Bob stops using the old identity. If the old key and algorithm are still trustworthy, he can send a signed retirement separately. It carries no replacement instructions. Each contact must update independently. If interrupted, keep incomplete replacements pending and any earlier block in force.
-
-**Public claims.** Keep past [site observations](claims.md) with their original profile and owner. A surviving post cannot transfer approval or authorize a replacement. Use a fresh opening and new signature for each desired link. If safe, withdraw or retire old claims and distribute that history directly. A blocked profile stays blocked even if its old post is still visible. Removing a post remains possible without the old cryptography.
-
-## Emergency after trust is lost
-
-If confidence in SHA-384 is lost, Alice can block wire profile `01` immediately, even on a disconnected Mac. Preserve the original observations privately. An advisory alone cannot select a replacement. Verify new software independently, then follow the steps above. No old key or verifier is needed.
-
-A later problem with an older profile does not invalidate a genuinely independent verification. If that comparison was skipped, relied on an affected channel, or was restored from uncertain state, require it again. A new profile protects future use. It cannot retrospectively restore lost confidentiality, authorship or integrity.
-
-### Conversations and pending files
-
-Create a new MLS group with a fresh group ID, policy, credentials, KeyPackages, state and secrets. Verify the new identities and have participants approve the roster and administrators again. Use new invitations for groups. Never carry old epoch secrets or history forward. [MLS ReInit](https://www.rfc-editor.org/rfc/rfc9420.html#section-11.2) links groups through a resumption PSK, so it is unsuitable as an independent restart here.
-
-Cancel outstanding requests and transfers. Erase unused package secrets and pending attachment keys. Do not automatically resend drafts, messages, descriptors or ciphertext. After explicit review, send trusted original files as new attachments with new file keys. Keep any retained local history separate and clearly labeled. Items in transit may be lost.
+1. Quarantine the old record by opaque local handle and previously stored display data. Never require an old signature, key conversion, recovery message from an affected account, proof posted at a website or computation under the old provider.
+2. On a clean device create a fresh owner using independent trusted software and keys. Establish a fresh contact over a channel whose authentication does not depend on the old trust. Compare the full new key, format, ID, sequence and head on both trusted displays. Explicitly decide which person to associate. Unknown or ambiguous identity stays unconfirmed.
+3. Commit the exact new binding and permanent supersession of the old record atomically. Revoke old handles. A signature by an older, still trusted owner can supply context but cannot replace the comparison. Retire old credentials if safe. Their cooperation is optional.
+4. Repeat per device and contact. Reissue desired site claims with new openings. Reconfirm introductions, device grants, Archive recipients and group memberships independently. Do not transfer an administrator seat, trust rule, badge or a direct thread. Establish fresh conversations when their authentication was affected. Keep the old evidence visibly separate.
 
 ### Existing files and signatures
 
-- **Offline access.** With an allowed profile, saved archives remain readable offline with the retained private key, regardless of how long the device has been disconnected. Enforce the original framing, length, tag and signature checks. Never fetch remote material or infer current identity status. Mark results as historical.
-- **Blocked profile.** Isolate affected files. Only an independently reviewed recovery reader may attempt local extraction when safe. Never bypass a failed original check. Treat any extracted bytes as untrusted, suppress active previews and prohibit automatic import, signing or sharing. Some files may have to remain inaccessible.
-- **Replace copies.** Start from independently verified originals. Verify the new recipients and encrypt again under the new profile with fresh keys. Test reopening before deleting anything. Rewrapping an old file key preserves old dependencies. Previous copies remain outside the sender's control.
-- **Signatures and backups.** A signature alone supplies no trusted creation time. Retain the original evidence, mark disputed verification explicitly and obtain a new signature on independently confirmed content when needed. Migrate vaults and backups separately, with a tested restore. Never restore disabled keys for new use.
+An allowed format and retained recipient secret may open an earlier Archive offline, even when its grant was later withdrawn. Enforce original tags, bounds and required signatures. Report historical authority separately. A known I2 failure can invalidate attribution even where independent file decryption is still possible. If a required check is unsafe or blocked, ordinary opening is unavailable. Isolate affected objects. Only a separately reviewed recovery reader may attempt safe local extraction. Never bypass a failed check, auto-render, sign or import recovered data. Some objects can become unrecoverable. No migration retracts a compromised copy.
 
 ## Required rehearsal before release
 
-Build a second, independently reviewed test profile and exercise a complete migration before relying on the mechanism. Maintain an inventory and a tested replacement plan for every critical primitive. Require an incident drill for each release and after provider or trust-anchor changes. Disconnect two Macs before first use. Rehearse local enrollment, a long offline interval, direct replacement, stale backups, an interrupted replacement, a missing old provider and an affected updater. Test a local block with the old provider unavailable. Measure recovery time and identify files that could not be recovered. Use aggregate test data without contact identifiers.
-
-The [executable checks](conformance/README.md#profile-transitions) validate framing, approvals and local decisions. They do not implement a production successor, independent human verification, rollback-resistant storage or incident detection.
+Run a planned chat-only change with the existing owner pin, then an Archive-only change with fresh grants. Exercise a real shared-dependency block across families, a prepared operation racing with a policy change, offline devices, conflicting notices, revision overflow, interrupted replacement, a stale backup and reinstallation. Physically disable the old provider. Verify independent replacement without touching the disabled code, old credentials or a network. Confirm that retired, withdrawn and blocked authorities remain unusable after restore. The [policy tests](conformance/README.md) model these decisions. They are not a second live format or a proof that a future algorithm will be adequate.
