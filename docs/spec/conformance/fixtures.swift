@@ -116,17 +116,22 @@ func claimExamples() throws -> [String: Any] {
     let commitments = openings.map { hash(domain("claim") + id + Data([1]) + $0) }
     let events: [(UInt8, Data)] = [
         (1, try working(41)), (4, commitments[0]), (4, commitments[1]), (4, commitments[2]),
-        (2, try working(43)), (5, commitments[0]), (4, commitments[3]), (3, Data())
+        (6, try working(43)), (5, commitments[0]), (4, commitments[3]), (3, Data())
     ]
     var bundle = id + Data([1]) + signer.publicKey
     var prev = id
+    var nextEpoch = Data()
     for (i, event) in events.enumerated() {
         let frame = try history(signer, i+1, prev, event.0, event.1)
         bundle += shortNumber(frame.count) + frame
         prev = head(frame)
+        if event.0 == 6 { nextEpoch = prev }
     }
+    let leaf = try TestSigner(49).publicKey
+    let successor = try record("mls-leaf", TestSigner(43), id + nextEpoch + hash(leaf))
     return [
         "contact": bundle.base64EncodedString(),
+        "successor": successor.base64EncodedString(),
         "openings": openings.map { $0.base64EncodedString() }
     ]
 }

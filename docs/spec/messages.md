@@ -24,7 +24,7 @@ Require ML-KEM encapsulation key validation and strict X25519 public input check
 
 ## Signed content
 
-Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. An epoch is the head hash of the Create or Rotate installing the working keys. Later claim events leave this value unchanged. Resolve both public keys from [one identity](history.md#one-id-for-both-roles) and enforce the required role. K is the 48-byte content signing key ID. I is the 48-byte permanent identity ID.
+Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. An epoch is the head hash of the Create, Rotate or RotateInPlace event installing the working keys. Later claim events leave this value unchanged. Resolve both public keys from [one identity](history.md#one-id-for-both-roles) and enforce the required role. K is the 48-byte content signing key ID. I is the 48-byte permanent identity ID.
 
 ```
 P = K[48] || 01 || signingPublicKey[1312] || I[48] || epoch[48] ||

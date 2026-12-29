@@ -18,7 +18,7 @@ Alice wants to send Bob a file. They exchange signed contacts and compare the ID
 
 1. **First contact.** The app verifies the bundle. Compare the complete profile, ID, sequence and head against the owner's trusted display. A signature alone cannot bind a local label to a person.
 2. **Optional claim.** Check the signed link and the public post separately. A claim or withdrawal advances the history without replacing the working keys. It never confirms an owner or an unreviewed rotation.
-3. **Working key change.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A verified retirement closes that identity.
+3. **Working key change.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A [planned rotation on the same trusted device](groups.md#rotating-on-the-same-device) can keep chats in place by changing the MLS credential. A new or suspect device requires a fresh join. A verified retirement closes that identity.
 4. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
 
 ## Conversations
@@ -45,7 +45,7 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 | Raw signature | 2,420 bytes |
 | Identity or signer ID | 48 bytes, 88 Bech32m characters |
 | Archive public key | 1,216 bytes |
-| Create or Rotate event | 5,054 bytes |
+| Create, Rotate or RotateInPlace event | 5,054 bytes |
 | Claim or RevokeClaim event | 2,574 bytes |
 | Retire event | 2,526 bytes |
 | Contact file after creation | 6,417 bytes |

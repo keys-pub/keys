@@ -210,3 +210,11 @@ Can ids be a fingerprint (signed output from the key)... should we have key rota
 ## Delegated verification of the claims update
 
 Monitor the public claims and self-contained ID change on keys-pub/keys PR #176 on spec/macos-sigchain-v2 with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup until all checks finish, including queued runners. Retry jobs canceled before they start. Fix failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge, deploy or change settings. Report the verified final SHA and each check result. This prompt is already logged.
+
+## Follow-up on rotation and chat continuity
+
+Is that desirable? Should we reconsider?
+
+## Delegated verification of the rotation update
+
+Monitor the revised trusted-device rotation rules on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup through completion of every check on the newest head. Include queued jobs, retry cancellations before runner start on the current head only, and fix any failures within scope without weakening checks. Commit and push any fixes, recheck the head and report the SHA and results. Do not merge, deploy or change settings. This prompt is already logged.

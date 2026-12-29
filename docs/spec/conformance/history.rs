@@ -103,7 +103,7 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         let arg = &prefix[SIGNED_HEADER + OP + 1..];
         let head = hash(&input("head", prefix));
         match op {
-            1 | 2 if (next == 1) == (op == 1) && frame.len() == INSTALL => {
+            1 | 2 | 6 if (next == 1) == (op == 1) && frame.len() == INSTALL => {
                 let (content, archive) = arg.split_at(PUBLIC_KEY);
                 let (ml_kem, x25519) = archive.split_at(1184);
                 if !used.insert(content) || !used.insert(ml_kem) || !used.insert(x25519) {
@@ -168,6 +168,14 @@ pub(super) fn compare(saved: &History, incoming: &History) -> Change {
     } else {
         Change::ReviewRotation
     }
+}
+
+// A later planned change cannot hide a device replacement on the path.
+pub(super) fn planned_successor(parent: &History, proposed: &History) -> bool {
+    compare(parent, proposed) == Change::ReviewRotation
+        && proposed.prefixes[parent.prefixes.len()..]
+            .iter()
+            .all(|p| matches!(p[SIGNED_HEADER + OP], 4..=6))
 }
 
 #[test]
@@ -354,6 +362,7 @@ fn valid_signature_alone_does_not_authorize_a_transition() {
         frame(1, wrong, 1, &keys),
         frame(1, [0; HASH_LEN], 1, &keys),
         frame(1, pin.id, 2, &keys),
+        frame(1, pin.id, 6, &keys),
         frame(1, pin.id, 3, &[]),
         frame(1, pin.id, 4, &pin.head),
         frame(1, pin.id, 5, &pin.head),
@@ -366,6 +375,7 @@ fn valid_signature_alone_does_not_authorize_a_transition() {
         frame(2, pin.head, 4, &keys),
         frame(2, pin.head, 5, &pin.head),
         frame(2, pin.head, 6, &pin.head),
+        frame(2, pin.head, 7, &keys),
         frame(2, pin.head, 3, &keys),
         frame(2, pin.head, 2, &[]),
         frame(3, pin.head, 2, &keys),
@@ -389,6 +399,38 @@ fn valid_signature_alone_does_not_authorize_a_transition() {
         &frame(4, retired.pin.head, 2, &working(7))
     ))
     .is_none());
+}
+
+#[test]
+fn a_later_planned_rotation_cannot_bridge_a_missed_device_replacement() {
+    let contact = bytes(&fixtures()["contact"]);
+    let initial = replay(&contact[..CREATED_END]).unwrap();
+    let replaced = replay(&contact[..ROTATED_END]).unwrap();
+    assert!(!planned_successor(&initial, &replaced));
+    let step = |bundle: &[u8], op: u8, arg: &[u8]| {
+        let pin = replay(bundle).unwrap().pin;
+        let p = [
+            pin.id.as_slice(),
+            &[VERSION],
+            &(pin.sequence + 1).to_be_bytes(),
+            &pin.head,
+            &[op],
+            arg,
+        ]
+        .concat();
+        append(bundle, &sign_test(1, "history", &p))
+    };
+    let claim = step(&contact[..ROTATED_END], 4, &[7; HASH_LEN]);
+    let next = step(&claim, 6, &working(51));
+    let newer = step(&next, 6, &working(53));
+    let latest = replay(&newer).unwrap();
+    assert!(planned_successor(&replaced, &latest));
+    assert!(!planned_successor(&initial, &latest));
+    assert!(!planned_successor(&latest, &replaced));
+    assert!(!planned_successor(&latest, &latest));
+    assert!(replay(&step(&newer, 6, &working(19))).is_none());
+    let fork = step(&contact[..ROTATED_END], 6, &working(55));
+    assert!(!planned_successor(&replay(&fork).unwrap(), &latest));
 }
 
 #[test]

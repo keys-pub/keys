@@ -39,6 +39,7 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | 40, 41, 42 | Separate claim example owner, first content signer and first Archive recipient |
 | 43, 44 | Claim example working pair after rotation |
 | 45–48 | Test salts for GitHub, GitLab, HTTPS and a new GitHub claim |
+| 49 | Fresh leaf signer for the same-device rotation in the claim example |
 
 ### Single-owner contact
 
@@ -69,12 +70,18 @@ The [claim checks](claims.rs) reconstruct the two public keys from a pasted [ful
 | 2. Claim | 8,993 | 0 | GitHub `alice`, user 9007199254740993, Gist ID `ab` repeated 16 times |
 | 3. Claim | 11,569 | 1 | GitLab `alice.dev`, user 42, personal snippet 7 |
 | 4. Claim | 14,145 | 2 | `example.org` at the fixed HTTPS path |
-| 5. Rotate | 19,201 | — | Same claims, new working keys pending review |
+| 5. RotateInPlace | 19,201 | — | Same claims, new working keys pending review, eligible for a checked MLS credential change |
 | 6. RevokeClaim | 21,777 | 0 | The post from event 2 cannot revive the withdrawn link |
 | 7. Claim | 24,353 | 3 | Same GitHub account and post with a new salt and commitment |
 | 8. Retire | 26,881 | — | No live claims or working keys |
 
 The event 2 commitment in unpadded Base64url is `RwKvTbqDj5yASupZr8KMESoul2I__ZHMaYhtewWxu_Mnoi2vv7y4r7m-Ce3eAydg`. The full ID is 12,016 characters and its site line is 12,141 bytes without a newline. Rust checks the framing, signatures, commitment, subject, account number, visibility, location, changed metadata, stale copies, withdrawal, reissue and capacity for future withdrawals. The API responses are synthetic. The checks exercise decoded fields only and make no network calls.
+
+### Planned rotation and replacement
+
+`claims.successor` is a 2,613-byte credential signed by the new content signer (43) for a new leaf signer (49). It binds the owner to the working epoch from event 5. The later withdrawal and reissue leave it unchanged. Rust verifies these bytes and rejects a different leaf, owner, signer, a claim head in place of the working epoch, or a retired identity. Alice's separate `contact` fixture uses Rotate (`02`) at event 2. A later RotateInPlace (`06`) cannot authorize a handoff from her pre-replacement device.
+
+The [ordering model](ordering.rs) gives an ordinary member permission to commit a verified change of their own credential with no proposals, even with administrators offline. It checks that a concurrent removal wins in either order and [after reconnection](reconnect.rs). A provider must still verify the real parent signature, LeafNode signature, path, transcript and confirmation. See [same-device rotation](../groups.md#rotating-on-the-same-device).
 
 ### Files and chat
 
@@ -126,5 +133,5 @@ These checks assume a trusted common checkpoint, working credentials and verifie
 | [Migration](../transitions.md#required-rehearsal-before-release) | Rehearse real independent profiles, an unavailable old provider, offline replacement, trusted software installation and stale backup refusal. |
 | Signing providers | Validate the required generator strength, hedged signing and failure on unavailable entropy. Test seeds and deterministic Rust signatures cover encoding and verification only. |
 | [Files](../messages.md) | Check up to 32 recipients, multi-chunk files, signed length boundaries, duplicate slots, wrong audience, missing blobs, expiry, interruption and key deletion. |
-| [MLS](../groups.md) | Run two interoperating implementations. Test direct package reuse, group expansion, reordered deliveries, partitions, unavailable administrators, simultaneous changes, crashes, fork detection and recovery, credential changes and the proposed 256-member limit. |
+| [MLS](../groups.md) | Run two interoperating implementations. Test direct package reuse, group expansion, working-key rotation with another peer offline, a lost device, simultaneous rotations, reordered deliveries, partitions, unavailable administrators, simultaneous changes, crashes, fork detection and recovery, credential changes and the proposed 256-member limit. |
 | [macOS](../macos.md) | Exercise clean offline first use, peer and file handoff, owner recovery, comparison UI, interrupted sends, full queues, clipboard expiry, locking and restore. |

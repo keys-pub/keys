@@ -66,10 +66,7 @@ fn plan(members: &[Id], admins: &[Id], paths: &[Path], carried: &[Id]) -> Option
         let mut roster = initial.clone();
         let mut excluded = BTreeSet::new();
         for (index, &item) in path.items.iter().enumerate() {
-            if item.parent != tip
-                || !admins.contains(&item.author)
-                || !roster.contains(&item.author)
-            {
+            if item.parent != tip || !item.permitted(admins) || !roster.contains(&item.author) {
                 return None;
             }
             let key = (tip.epoch, tip.transcript, item.author);
@@ -96,7 +93,7 @@ fn plan(members: &[Id], admins: &[Id], paths: &[Path], carried: &[Id]) -> Option
                     }
                 }
                 Repair(i) if i == item.author || !roster.contains(&i) => return None,
-                Refresh | Repair(_) => {}
+                Refresh | RotateInPlace(_) | Repair(_) => {}
             }
             if index + 1 == shared {
                 at_split = roster.clone();
@@ -161,6 +158,25 @@ fn change(parent: Parent, author: Id, change: Change, label: u8) -> Candidate {
         change,
         content: [label; HASH_LEN],
     }
+}
+
+#[test]
+fn an_in_place_rotation_on_another_branch_never_reinstates_a_removed_member() {
+    let rotate = [change(BASE, CAROL, RotateInPlace(CAROL), 61)];
+    let removal = [REMOVE];
+    for pair in [
+        [path(&rotate), path(&removal)],
+        [path(&removal), path(&rotate)],
+    ] {
+        let p = plan(&MEMBERS, &ADMINS, &pair, &[]).unwrap();
+        assert!(p.split);
+        assert_eq!(p.preferred, path(&removal).advertised);
+        assert!(!p.remaining.contains(&CAROL));
+        assert!(!p.continuous.contains(&CAROL));
+        assert!(!p.invite_again.contains(&CAROL));
+    }
+    let wrong = [change(BASE, ALICE, RotateInPlace(CAROL), 62)];
+    assert!(plan(&MEMBERS, &ADMINS, &[path(&wrong)], &[]).is_none());
 }
 
 #[test]

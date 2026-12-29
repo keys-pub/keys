@@ -4,7 +4,7 @@
 
 | Event | Action |
 | --- | --- |
-| Routine working-key rotation | The owner signs the [next event](history.md#3-state-transitions-and-recovery). The ID stays the same. |
+| Routine working-key rotation | The owner signs the [next event](history.md#3-state-transitions-and-recovery). The ID stays the same. [Planned rotation](groups.md#rotating-on-the-same-device) can update existing conversations on a trusted device. |
 | Lost or exposed owner key | Stop using that identity. Independently verify a fresh one, even within the same profile. |
 | Planned profile change | Install the reviewed successor and compare the new identity. Retire the old one while safe. |
 | Loss of confidence in an algorithm | Block affected profiles locally. Verify fresh keys independently under an unaffected profile. |

@@ -47,7 +47,7 @@ fn mls_leaf_authority_and_roster_policy() {
     let mut admins = [alice, bob];
     admins.sort();
     let can_remove = |roster: &[HashBytes], sender, remove: &[HashBytes]| {
-        ordering::can_commit(&admins, roster, sender)
+        ordering::can_administer(&admins, roster, sender)
             && !remove.is_empty()
             && !remove.contains(&sender)
             && remove
@@ -140,6 +140,54 @@ fn expansion_invitation_matches_the_agreed_welcome() {
     let mut trailing = invitation.clone();
     trailing.push(0);
     assert!(!approved(&trailing));
+}
+
+#[test]
+fn a_planned_rotation_binds_the_next_leaf_to_the_verified_owner_and_epoch() {
+    let v = fixtures();
+    let bundle = bytes(&v["claims"]["contact"]);
+    let at = |i: usize| history::replay(&bundle[..claims::ENDS[i]]).unwrap();
+    let parent = at(3);
+    let credential = bytes(&v["claims"]["successor"]);
+    let leaf = signing(49).encode();
+    // This tests the Keys credential inside a provider-validated self Commit.
+    // A result here does not by itself authorize application sends.
+    let matches = |next: &history::History, record: &[u8], key: &[u8]| {
+        if !history::planned_successor(&parent, next) {
+            return false;
+        }
+        let (content, _) = next.working_keys.unwrap();
+        let signer = Public::decode(&content.try_into().unwrap());
+        key.len() == PUBLIC_KEY
+            && key != content
+            && key != next.owner
+            && authenticated(record, CREDENTIAL, "mls-leaf", &signer)
+                == Some(
+                    [parent.pin.id.as_slice(), &next.working_epoch, &hash(key)]
+                        .concat()
+                        .as_slice(),
+                )
+    };
+    assert!(matches(&at(4), &credential, &leaf));
+    assert!(matches(&at(6), &credential, &leaf)); // Later claims do not change the working epoch.
+    assert!(!matches(&at(3), &credential, &leaf));
+    assert!(!matches(&at(7), &credential, &leaf));
+    assert!(!matches(&at(4), &credential, &signing(50).encode()));
+    assert!(!matches(&at(4), &bytes(&v["credential"]), &leaf));
+    let next = at(4);
+    for (signer, id, epoch) in [
+        (41, parent.pin.id, next.working_epoch), // superseded content signer
+        (43, parent.pin.id, parent.working_epoch),
+        (43, parent.pin.id, at(6).pin.head), // a claim head
+        (43, [0; HASH_LEN], next.working_epoch),
+    ] {
+        let record = signed(
+            "mls-leaf",
+            signer,
+            &[id.as_slice(), &epoch, &hash(&leaf)].concat(),
+        );
+        assert!(!matches(&next, &record, &leaf));
+    }
 }
 
 #[test]

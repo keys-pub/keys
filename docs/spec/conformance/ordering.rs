@@ -1,11 +1,12 @@
 //! Application policy over provider-authenticated candidates. No MLS keys or clock I/O.
 use super::{HashBytes as Id, HASH_LEN};
 
-pub(super) fn can_commit(admins: &[Id], members: &[Id], author: Id) -> bool {
-    (1..=8).contains(&admins.len())
-        && admins.is_sorted_by(|a, b| a < b)
-        && admins.contains(&author)
-        && members.contains(&author)
+fn valid_policy(admins: &[Id]) -> bool {
+    (1..=8).contains(&admins.len()) && admins.is_sorted_by(|a, b| a < b)
+}
+
+pub(super) fn can_administer(admins: &[Id], members: &[Id], author: Id) -> bool {
+    valid_policy(admins) && admins.contains(&author) && members.contains(&author)
 }
 
 #[path = "reconnect.rs"]
@@ -37,6 +38,7 @@ enum Change {
     Remove(Id),
     Add(Id),
     Refresh,
+    RotateInPlace(Id), // Successor credential checked separately. Path only.
     Repair(Id),
 }
 use Change::*;
@@ -51,11 +53,20 @@ struct Candidate {
 }
 
 impl Candidate {
+    // The caller also checks membership in the authenticated parent.
+    fn permitted(&self, admins: &[Id]) -> bool {
+        valid_policy(admins)
+            && match self.change {
+                RotateInPlace(id) => self.author == id,
+                _ => admins.contains(&self.author),
+            }
+    }
+
     fn rank(&self) -> (u8, Id) {
         let priority = match self.change {
             Remove(_) => 1,
             Add(_) => 2,
-            Refresh | Repair(_) => 3,
+            Refresh | RotateInPlace(_) | Repair(_) => 3,
         };
         (priority, self.author)
     }
@@ -117,7 +128,8 @@ impl<'a> Round<'a> {
         if self.closed
             || self.suspended
             || self.parent != item.parent
-            || !can_commit(self.admins, self.members, item.author)
+            || !self.members.contains(&item.author)
+            || !item.permitted(self.admins)
         {
             return;
         }
@@ -174,14 +186,14 @@ fn any_current_admin_may_act_while_the_others_are_offline() {
             .collect();
         for author in admins {
             assert_eq!(
-                can_commit(&admins, &members, author),
+                can_administer(&admins, &members, author),
                 members.contains(&author)
             );
         }
     }
-    assert!(!can_commit(&[BOB, ALICE], &MEMBERS, BOB));
-    assert!(!can_commit(&[BOB, BOB], &MEMBERS, BOB));
-    assert!(!can_commit(&ADMINS, &MEMBERS, CAROL));
+    assert!(!can_administer(&[BOB, ALICE], &MEMBERS, BOB));
+    assert!(!can_administer(&[BOB, BOB], &MEMBERS, BOB));
+    assert!(!can_administer(&ADMINS, &MEMBERS, CAROL));
 
     // Alice remains in the parent but supplies no input or receipt.
     let mut r = Round::new(BASE, &ADMINS, &MEMBERS, BOB);
@@ -221,11 +233,59 @@ fn any_current_admin_may_act_while_the_others_are_offline() {
 }
 
 #[test]
+fn ordinary_member_can_only_commit_their_own_checked_rotation() {
+    let rotate = Candidate {
+        parent: BASE,
+        author: CAROL,
+        change: RotateInPlace(CAROL),
+        content: [17; HASH_LEN],
+    };
+    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, CAROL);
+    for forbidden in [
+        RotateInPlace(ALICE),
+        Refresh,
+        Add(DAN),
+        Remove(BOB),
+        Repair(BOB),
+    ] {
+        r.observe(Candidate {
+            change: forbidden,
+            ..rotate
+        });
+    }
+    r.observe(Candidate {
+        author: DAN,
+        change: RotateInPlace(DAN),
+        ..rotate
+    });
+    r.observe(Candidate {
+        author: ALICE,
+        ..rotate
+    }); // Administrator acting for Carol.
+    assert!(r.candidates.is_empty());
+    r.observe(rotate);
+    assert_eq!(
+        r.finish(true),
+        Decision::Install {
+            winner: CAROL,
+            release_welcome: false,
+            unresolved_removal: false,
+        }
+    );
+    for [a, b] in [[rotate, REMOVE], [REMOVE, rotate]] {
+        let mut round = Round::new(BASE, &ADMINS, &MEMBERS, CAROL);
+        round.observe(a);
+        round.observe(b);
+        assert_eq!(round.finish(true), Decision::Removed);
+    }
+}
+
+#[test]
 fn one_local_submission_per_parent_survives_a_retry() {
     // In-memory stand-in for the writer's persisted record on Bob's device.
     let mut saved = None;
     let mut reserve = |item: Candidate, exact_bytes: &'static [u8]| {
-        if item.parent != BASE || item.author != BOB || !can_commit(&ADMINS, &MEMBERS, BOB) {
+        if item.parent != BASE || item.author != BOB || !can_administer(&ADMINS, &MEMBERS, BOB) {
             return false;
         }
         *saved.get_or_insert((item, exact_bytes)) == (item, exact_bytes)
