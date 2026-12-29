@@ -144,14 +144,24 @@ func testSignVerifyFile(t *testing.T, armored bool) {
 	require.NoError(t, err)
 	out := in + ".signed"
 	outVerified := in + ".verified"
+	signSibling := out + ".tmp"
+	verifySibling := outVerified + ".tmp"
+	sentinel := []byte("keep existing temporary sibling")
+	require.NoError(t, ioutil.WriteFile(signSibling, sentinel, 0600))
+	require.NoError(t, ioutil.WriteFile(verifySibling, sentinel, 0600))
 	defer func() {
 		_ = os.Remove(in)
 		_ = os.Remove(out)
 		_ = os.Remove(outVerified)
+		_ = os.Remove(signSibling)
+		_ = os.Remove(verifySibling)
 	}()
 
 	err = saltpack.SignFile(in, out, alice, armored, false)
 	require.NoError(t, err)
+	b, err := ioutil.ReadFile(signSibling)
+	require.NoError(t, err)
+	require.Equal(t, sentinel, b)
 
 	if armored {
 		signed, err := ioutil.ReadFile(out)
@@ -162,9 +172,12 @@ func testSignVerifyFile(t *testing.T, armored bool) {
 	kid, err := saltpack.VerifyFile(out, outVerified)
 	require.NoError(t, err)
 	require.Equal(t, alice.ID(), kid)
-	b, err := ioutil.ReadFile(outVerified)
+	b, err = ioutil.ReadFile(outVerified)
 	require.NoError(t, err)
 	require.Equal(t, data, b)
+	b, err = ioutil.ReadFile(verifySibling)
+	require.NoError(t, err)
+	require.Equal(t, sentinel, b)
 }
 
 func TestSignFileErrors(t *testing.T) {

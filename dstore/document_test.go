@@ -136,13 +136,13 @@ func TestMarshal(t *testing.T) {
 	b, err := dstore.Marshal(test)
 	require.NoError(t, err)
 
-	expected := `([]uint8) (len=38 cap=64) {
+	expected := `([]uint8) (len=38) {
  00000000  83 a1 6e d3 00 00 00 00  00 00 00 01 a1 73 aa 74  |..n..........s.t|
  00000010  65 73 74 73 74 72 69 6e  67 a1 62 c4 09 74 65 73  |eststring.b..tes|
  00000020  74 62 79 74 65 73                                 |tbytes|
 }
 `
-	require.Equal(t, expected, spew.Sdump(b))
+	require.Equal(t, expected, dumpBytes(b))
 
 	var out testType
 	err = dstore.Unmarshal(b, &out)
@@ -228,4 +228,9 @@ func ExampleDocuments_Set() {
 	// 1
 	// teststring-merge
 	// testbytes
+}
+
+func dumpBytes(b []byte) string {
+	config := spew.ConfigState{Indent: " ", DisableCapacities: true}
+	return config.Sdump(b)
 }

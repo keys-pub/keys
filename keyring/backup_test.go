@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"fmt"
+	"io/ioutil"
 	"os"
 	"testing"
 
@@ -23,10 +24,17 @@ func TestBackupRestore(t *testing.T) {
 	}
 
 	tmpFile := keys.RandTempPath() + ".tgz"
+	tmpSibling := tmpFile + ".tmp"
+	sentinel := []byte("keep existing temporary sibling")
+	require.NoError(t, ioutil.WriteFile(tmpSibling, sentinel, 0600))
 	defer func() { _ = os.Remove(tmpFile) }()
+	defer func() { _ = os.Remove(tmpSibling) }()
 
 	err = keyring.Backup(tmpFile, kr, clock.Now())
 	require.NoError(t, err)
+	b, err := ioutil.ReadFile(tmpSibling)
+	require.NoError(t, err)
+	require.Equal(t, sentinel, b)
 
 	kr2 := keyring.NewMem()
 	err = keyring.Restore(tmpFile, kr2)

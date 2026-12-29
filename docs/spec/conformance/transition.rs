@@ -1,0 +1,224 @@
+//! Decisions after local user authentication and independent history checks.
+//! This model has no policy messages, clock input or renewal mechanism.
+use super::*;
+use history::{replay, Checkpoint, CREATED_END, ROTATED_END};
+
+// A stand-in for an independently verified, installed successor.
+const TEST_PROFILE: u8 = 0xfe;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Policy {
+    revision: u64,
+    blocked: bool,
+}
+
+impl Policy {
+    // Only an authenticated local user action reaches this method.
+    fn set_blocked(&mut self, blocked: bool) {
+        if self.blocked == blocked {
+            return;
+        }
+        let Some(next) = self.revision.checked_add(1) else {
+            self.blocked = true;
+            return;
+        };
+        self.revision = next;
+        self.blocked = blocked;
+    }
+
+    fn permits(self, prepared: Self) -> bool {
+        !self.blocked && self == prepared
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Profiles {
+    source: Policy,
+    target: Policy,
+}
+
+#[test]
+fn blocking_one_profile_on_one_device_invalidates_its_pending_work() {
+    let mut mac = Profiles::default();
+    let other_mac = Profiles::default();
+    let prepared = mac;
+    assert!(mac.source.permits(prepared.source));
+    HASH_UNAVAILABLE.set(true);
+    mac.source.set_blocked(true);
+    assert!(!mac.source.permits(prepared.source));
+    assert!(!mac.source.permits(mac.source));
+    assert!(mac.target.permits(prepared.target));
+    assert!(other_mac.source.permits(other_mac.source));
+    mac.source.set_blocked(false);
+    assert!(!mac.source.permits(prepared.source));
+    assert!(mac.source.permits(mac.source));
+    HASH_UNAVAILABLE.set(false);
+}
+
+#[test]
+fn exhausted_revisions_cannot_restore_an_approval() {
+    let mut policy = Policy {
+        revision: u64::MAX,
+        blocked: false,
+    };
+    let old = policy;
+    policy.set_blocked(true);
+    policy.set_blocked(false);
+    assert!(!policy.permits(old));
+    assert!(!policy.permits(policy));
+}
+
+#[derive(Clone, Copy)]
+struct Comparison {
+    replacing: Option<Checkpoint>,
+    // From the owner's trusted display, independent of the imported bytes.
+    displayed: Checkpoint,
+    prepared: Profiles,
+}
+
+// The destination reader has already verified a live, non-conflicting history.
+// Existing identity updates use history replay, never this replacement path.
+fn accept(
+    saved: Option<Checkpoint>,
+    candidate: Checkpoint,
+    confirmed: Option<Comparison>,
+    current: Profiles,
+) -> bool {
+    let Some(review) = confirmed else {
+        return false;
+    };
+    if !matches!(candidate.profile, VERSION | TEST_PROFILE)
+        || !current.target.permits(review.prepared.target)
+        || saved != review.replacing
+        || candidate != review.displayed
+    {
+        return false;
+    }
+    match saved {
+        None => true,
+        Some(old) => {
+            current.source == review.prepared.source
+                && (candidate.profile > old.profile
+                    || (candidate.profile == old.profile
+                        && current.source == current.target
+                        && candidate.id != old.id))
+        }
+    }
+}
+
+#[test]
+fn identical_id_does_not_prove_the_working_keys_are_current() {
+    let bundle = bytes(&fixtures()["contact"]);
+    let first = replay(&bundle[..CREATED_END]).unwrap().pin;
+    let latest = replay(&bundle[..ROTATED_END]).unwrap().pin;
+    let prepared = Profiles::default();
+    let review = Some(Comparison {
+        replacing: None,
+        displayed: latest,
+        prepared,
+    });
+    assert_eq!(first.id, latest.id);
+    assert!(accept(None, latest, review, prepared));
+    assert!(!accept(None, first, review, prepared));
+}
+
+#[test]
+fn a_lost_owner_key_requires_an_independently_compared_identity() {
+    let v = fixtures();
+    let bundle = bytes(&v["contact"]);
+    let old = replay(&bundle[..ROTATED_END]).unwrap().pin;
+    let new = history::bob_at_creation(&v);
+    let prepared = Profiles::default();
+    let replacing = Some(old);
+    let review = Comparison {
+        replacing,
+        displayed: new,
+        prepared,
+    };
+    assert!(!accept(replacing, new, None, prepared));
+    assert!(!accept(
+        replacing,
+        old,
+        Some(Comparison {
+            displayed: old,
+            ..review
+        }),
+        prepared
+    ));
+    assert!(accept(replacing, new, Some(review), prepared));
+    assert!(!accept(Some(new), new, Some(review), prepared));
+}
+
+#[test]
+fn independent_replacement_needs_no_old_provider() {
+    let bundle = bytes(&fixtures()["contact"]);
+    let old = replay(&bundle[..ROTATED_END]).unwrap().pin;
+    let saved = Some(old);
+    let new = Checkpoint {
+        profile: TEST_PROFILE,
+        id: [1; 48],
+        sequence: 2,
+        head: [2; 48],
+    };
+    HASH_UNAVAILABLE.set(true);
+    let mut current = Profiles::default();
+    current.source.set_blocked(true);
+    let review = Comparison {
+        replacing: saved,
+        displayed: new,
+        prepared: current,
+    };
+    let approved = Some(review);
+    assert!(accept(saved, new, approved, current));
+    assert!(!accept(saved, new, None, current));
+    let changed = Some(Checkpoint { sequence: 3, ..old });
+    assert!(!accept(changed, new, approved, current));
+    for displayed in [
+        Checkpoint {
+            profile: VERSION,
+            ..new
+        },
+        Checkpoint { id: [3; 48], ..new },
+        Checkpoint { sequence: 1, ..new },
+        Checkpoint {
+            head: [4; 48],
+            ..new
+        },
+    ] {
+        assert!(!accept(
+            saved,
+            new,
+            Some(Comparison {
+                displayed,
+                ..review
+            }),
+            current
+        ));
+    }
+    current.target.set_blocked(true);
+    assert!(!accept(saved, new, approved, current));
+    current.target.set_blocked(false);
+    assert!(!accept(saved, new, approved, current));
+    current = review.prepared;
+    current.source.set_blocked(false);
+    assert!(!accept(saved, new, approved, current));
+    HASH_UNAVAILABLE.set(false);
+}
+
+#[test]
+fn an_older_format_cannot_replace_an_upgraded_contact() {
+    let v1 = replay(&bytes(&fixtures()["contact"])[..ROTATED_END])
+        .unwrap()
+        .pin;
+    let newer = Checkpoint {
+        profile: TEST_PROFILE,
+        ..v1
+    };
+    let prepared = Profiles::default();
+    let review = Comparison {
+        replacing: Some(newer),
+        displayed: v1,
+        prepared,
+    };
+    assert!(!accept(Some(newer), v1, Some(review), prepared));
+}

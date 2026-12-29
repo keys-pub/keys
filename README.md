@@ -10,6 +10,8 @@
 
 Visit **[keys.pub](https://keys.pub)**.
 
+See the [Keys.pub Protocol 2 and macOS proposal](docs/spec/README.md) for the draft specification and executable test vectors.
+
 ## Repositories
 
 | Repo                                                      | Description                                                                                                                                                                                    |

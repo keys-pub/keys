@@ -25,7 +25,7 @@ func TestResultReddit(t *testing.T) {
 	require.NoError(t, err)
 	msg, err := usr.Sign(sk)
 	require.NoError(t, err)
-	t.Logf(msg)
+	t.Log(msg)
 
 	sc := keys.NewSigchain(sk.ID())
 	stu, err := user.New(sk.ID(), "reddit", "charlie", "https://www.reddit.com/user/charlie/comments/ogdh94/keyspub.json", sc.LastSeq()+1)

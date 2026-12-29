@@ -90,7 +90,7 @@ func TestResultGithubWrongName(t *testing.T) {
 	msg, err := usr.Sign(sk)
 	require.NoError(t, err)
 	require.NotEqual(t, "", msg)
-	t.Logf(msg)
+	t.Log(msg)
 
 	sc := keys.NewSigchain(sk.ID())
 

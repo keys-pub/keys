@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/davecgh/go-spew/spew"
 	"github.com/keys-pub/keys"
 	"github.com/keys-pub/keys/api"
 	"github.com/keys-pub/keys/tsutil"
@@ -22,7 +21,7 @@ func TestX25519Marshal(t *testing.T) {
 
 	b, err := msgpack.Marshal(key)
 	require.NoError(t, err)
-	expected := `([]uint8) (len=205 cap=395) {
+	expected := `([]uint8) (len=205) {
  00000000  87 a2 69 64 d9 3e 6b 62  78 31 30 71 64 79 79 78  |..id.>kbx10qdyyx|
  00000010  6c 7a 6c 6d 68 32 74 65  68 78 33 65 6a 32 79 78  |lzlmh2tehx3ej2yx|
  00000020  77 64 34 77 7a 71 70 66  39 6e 6c 35 38 61 77 74  |wd4wzqpf9nl58awt|
@@ -38,7 +37,7 @@ func TestX25519Marshal(t *testing.T) {
  000000c0  6d 65 20 74 65 73 74 20  6e 6f 74 65 73           |me test notes|
 }
 `
-	require.Equal(t, expected, spew.Sdump(b))
+	require.Equal(t, expected, dumpBytes(b))
 
 	b, err = json.MarshalIndent(key, "", "  ")
 	require.NoError(t, err)
@@ -64,7 +63,7 @@ func TestX25519MarshalPublic(t *testing.T) {
 
 	b, err := msgpack.Marshal(key)
 	require.NoError(t, err)
-	expected := `([]uint8) (len=166 cap=190) {
+	expected := `([]uint8) (len=166) {
  00000000  86 a2 69 64 d9 3e 6b 62  78 31 30 71 64 79 79 78  |..id.>kbx10qdyyx|
  00000010  6c 7a 6c 6d 68 32 74 65  68 78 33 65 6a 32 79 78  |lzlmh2tehx3ej2yx|
  00000020  77 64 34 77 7a 71 70 66  39 6e 6c 35 38 61 77 74  |wd4wzqpf9nl58awt|
@@ -78,7 +77,7 @@ func TestX25519MarshalPublic(t *testing.T) {
  000000a0  20 6e 6f 74 65 73                                 | notes|
 }
 `
-	require.Equal(t, expected, spew.Sdump(b))
+	require.Equal(t, expected, dumpBytes(b))
 
 	b, err = json.MarshalIndent(key, "", "  ")
 	require.NoError(t, err)
