@@ -1,4 +1,4 @@
-# Keys Protocol 1 interoperability checks
+# Keys.pub Protocol 2 interoperability checks
 
 Run the Rust tests from the repository root with a current stable toolchain.
 
@@ -24,7 +24,7 @@ Signatures, encapsulations, file keys, attachment descriptors and ciphertexts va
 
 ## Inputs and expected results
 
-Each decimal seed means 32 repetitions of that byte unless another length is given. Use each as the raw seed for the listed role. All Keys digests use the full 48 bytes of SHA-384.
+Each decimal seed means 32 repetitions of that byte unless another length is given. Use each as the raw seed for the listed role. All Protocol 2 digests use the full 48 bytes of SHA-384.
 
 | Values | Role |
 | --- | --- |
@@ -151,7 +151,7 @@ The replacement check disables the old application hash. Profile FE is an opaque
 
 CryptoKit selects all three [HPKE components](../messages.md#suite) explicitly. Rust checks the provider IDs against [MLS PQ draft 09, Table 2](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#table-2) and opens both archives. Changed versions, counts, slot indices, encapsulations, wrapped keys, payloads, missing tags and trailing bytes fail. Changing a single slot also invalidates the file for the other recipient.
 
-The raw X-Wing test seeds above represent serialized private keys. A separate test exercises HPKE `DeriveKeyPair` with the published `ikmR` and `skRm` from [HPKE PQ draft 05, Appendix A.5.1](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html#appendix-A.5.1). Only that KEM derivation is used. The example's outer KDF differs from the Keys profile. Do not infer MLS interoperability or complete provider input validation from these tests.
+The raw X-Wing test seeds above represent serialized private keys. A separate test exercises HPKE `DeriveKeyPair` with the published `ikmR` and `skRm` from [HPKE PQ draft 05, Appendix A.5.1](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html#appendix-A.5.1). Only that KEM derivation is used. The example's outer KDF differs from this profile. Do not infer MLS interoperability or complete provider input validation from these tests.
 
 [Attachment examples](../messages.md#descriptor-and-object) use the direct group policy with both administrators sorted by full ID. The timestamp is 1,800,000,000 Unix seconds. Keys and digests are embedded in the test descriptors, which are **plaintext application inputs** to MLS. In production only an authenticated MLS PrivateMessage carries these bytes. The tests reject changes to group, sender, epoch, length, ID, key, ciphertext or digest. They also reject reordering, truncation and expired transfers. Archive and attachment fixtures share a chunk decoder.
 

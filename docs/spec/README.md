@@ -1,10 +1,10 @@
-# Keys v2 · Protocol 1
+# Keys.pub Protocol 2
 
-**v2** names the new application and design. **Profile `01`** is its first wire format. It is still a draft.
+**Draft.** Keys.pub Protocol 2 starts with wire profile `01`. The protocol number names this design. The profile byte selects its encoding and algorithms. The [original protocol](https://keys.pub/v1/) has a different format.
 
 Alice creates [one key and one sigchain](history.md#start-with-one-key). She signs a file and posts a claim on GitHub. Bob can verify the signature and the signed claim offline with her contact file. He can check the public post directly. He needs no key of his own for verification.
 
-Alice and Bob can [start a private chat and add Carol](groups.md#from-one-key-to-a-group) using those same one-key identities. Each authorizes a separate MLS leaf. Messages, files and membership changes stay out of the public sigchain. No Keys account, coordinator or shared server is required.
+Alice and Bob can [start a private chat and add Carol](groups.md#from-one-key-to-a-group) using those same one-key identities. Each authorizes a separate MLS leaf. Messages, files and membership changes stay out of the public sigchain. No keys.pub account, coordinator or shared server is required.
 
 For offline owner custody or a portable Archive, Alice can [add working keys](history.md#add-working-keys) in one signed event. Her ID and earlier claims stay the same. Bob compares the new checkpoint before using the new keys.
 
@@ -39,7 +39,7 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 
 ## Basis for the defaults
 
-[MLS suite `0x0020`](groups.md#cryptographic-profile) and Keys share ML-DSA-44, SHA-384 and the same [HPKE suite](messages.md#suite) for MLS and Archive. The hybrid X-Wing KEM combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519. HPKE uses HKDF-SHA384 and ChaCha20-Poly1305. Use separate keys and contexts for every role. Preserve the standard internal SHAKE and SHA-3 operations of the underlying primitives. The selected hybrid suites remain drafts.
+[MLS suite `0x0020`](groups.md#cryptographic-profile) and Protocol 2 share ML-DSA-44, SHA-384 and the same [HPKE suite](messages.md#suite) for MLS and Archive. The hybrid X-Wing KEM combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519. HPKE uses HKDF-SHA384 and ChaCha20-Poly1305. Use separate keys and contexts for every role. Preserve the standard internal SHAKE and SHA-3 operations of the underlying primitives. The selected hybrid suites remain drafts.
 
 **Signature tradeoff.** [FIPS 204 §§3.6.1 and 4](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) places ML-DSA-44 in category 2 and ML-DSA-65 in category 3 when generation meets the strength requirements. The design accepts the smaller margin in exchange for one parameter set and smaller keys and signatures. Require a generator providing at least 192 bits of security strength for ML-DSA-44 key generation.
 
@@ -47,7 +47,7 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 
 ### Encoded sizes
 
-| Object | Protocol 1 |
+| Object | Profile `01` |
 | --- | ---: |
 | Owner or content signing public key | 1,312 bytes |
 | Raw signature | 2,420 bytes |
@@ -60,13 +60,15 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 | Contact file at creation | 3,889 bytes with one key or 6,417 with the pair installed |
 | Self-contained identity ID at creation | 5,211 or 8,581 characters respectively |
 | Standalone signature record | 3,982 bytes |
-| Keys credential inside MLS | 2,613 bytes |
+| Protocol 2 credential inside MLS | 2,613 bytes |
 | Attachment descriptor | 130 bytes |
 | Each Archive recipient slot | 1,168 bytes |
 
-## Why change the existing design?
+## What changes from the original protocol?
 
-1. [Keys](https://keys.pub/docs/specs/keys.html) uses a Bech32 identifier containing the public key. `kex` identifies Ed25519 signing material also convertible for X25519 encryption. `kbx` is encryption-only. A verifier with a `kex` ID already has the verification key.
+The [Keys.pub Protocol 1 paper](https://keys.pub/v1/) follows a public proof through publication and withdrawal. The main differences for a verifier are below.
+
+1. [The Protocol 1 key format](https://keys.pub/docs/specs/keys.html) uses a Bech32 identifier containing the public key. `kex` identifies Ed25519 signing material also convertible for X25519 encryption. `kbx` is encryption-only. A verifier with a `kex` ID already has the verification key.
 2. A [user proof](https://keys.pub/docs/specs/user.html) signs the key, name and service for posting elsewhere. A second signature on the chain binds those details to a sequence number and URL. The client [checks the posted message](../../user/user.go) against the claim. A missing post removes evidence of control. Revocation changes the chain itself.
 3. Each [sigchain](https://keys.pub/docs/specs/sigchain.html) starts at 1, omits the first predecessor and links subsequent statements with SHA-256 of the previous signed serialization. [The Go code](../../sigchain.go) checks the key, order and link and tracks revocations by sequence. The [directory](https://keys.pub/docs/webapi/sigchain.html) stores JSON by key and sequence.
 4. [The serializer](../../statement.go) signs ordered, compact JSON with an empty `.sig` value. It then inserts a padded Base64 signature. The [published verification recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) removes 88 bytes at `[9:97]`. The Go reader extracts those bytes, **decodes JSON to find the signer**, checks the extracted signature against the field, then reserializes, compares and verifies. The comparison protects the exact serialization. The body decoder still runs before authentication.
@@ -75,7 +77,7 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 
 **One signature per claim.** A [salted commitment](claims.md#signed-commitment) binds the account and exact post to a single signed event. Each post discloses just its own opening. The same contact reader checks it offline. A recipient can apply a signed withdrawal without knowing the account name or contacting any site.
 
-**Authentication order.** Keys records start with a fixed-width ID and version. Check the original signed bytes before decoding the body. A supplied public key is a candidate until it matches a pin or is independently verified. MLS uses its own bounded decoder and authenticates events before releasing content.
+**Authentication order.** Protocol 2 records start with a fixed-width ID and version. Check the original signed bytes before decoding the body. A supplied public key is a candidate until it matches a pin or is independently verified. MLS uses its own bounded decoder and authenticates events before releasing content.
 
 **Freshness.** The signed history detects changes to the verified prefix, gaps and conflicts a recipient actually sees. It supplies no proof of the latest state. For a sensitive exchange compare directly again. There is no automatic recovery from a stolen owner key or automatic distribution of revocations.
 

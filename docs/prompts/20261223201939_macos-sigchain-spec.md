@@ -245,3 +245,15 @@ Monitor the one-key MLS update on keys-pub/keys PR #176 with gh pr view 176 --re
 ## Delegated verification of starting a separate group
 
 Monitor the separate group and expansion examples on keys-pub/keys PR #176 with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup. Follow all six jobs on the newest head through completion, including queued macOS. Use gh run watch on the latest Test run and do not finish while macOS is queued. Retry jobs canceled before acquiring a runner. Fix in-scope failures without weakening tests, commit and push fixes and monitor the new head again. Do not merge, deploy or change settings. Report head and results. This prompt is already logged.
+
+## Follow-up on the original protocol
+
+Don't talk about the original "Keys app" in v2, talk about the original v1 protocol... In fact, create a same whitepaper type website for v1 that we have for v2 and put it at keys.pub/v1, except it is for the old protocol.
+
+## Delegated verification of the v1 protocol comparison
+
+Monitor the v1 protocol comparison update on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, in GPT-6 Luna. Verify the exact latest head with gh pr view and follow all jobs through completion. Retry cancellations before runner acquisition. Fix failures in scope without weakening tests, commit and push fixes and check the updated head again. Do not merge, deploy or change settings. Report the head and final results. This prompt is already logged.
+
+## Protocol name
+
+Call it Keys.pub Protocol 2, Not "Keys" protocol

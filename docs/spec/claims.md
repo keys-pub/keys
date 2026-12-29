@@ -1,6 +1,6 @@
-# Keys Protocol 1 · public claims
+# Keys.pub Protocol 2 · public claims
 
-Alice can link her Keys identity to a public GitHub Gist, a GitLab personal snippet or a page on her own HTTPS host. Bob can check the post directly with that site. To withdraw the link Alice signs one more history event. Bob can learn of the withdrawal from a contact file even if the site has disappeared.
+Alice can link her Protocol 2 identity to a public GitHub Gist, a GitLab personal snippet or a page on her own HTTPS host. Bob can check the post directly with that site. To withdraw the link Alice signs one more history event. Bob can learn of the withdrawal from a contact file even if the site has disappeared.
 
 Three questions have independent answers.
 
@@ -12,7 +12,7 @@ Three questions have independent answers.
 
 A [one-key identity](history.md#start-with-one-key) can publish, verify and withdraw claims. Only the owner signs claim events. Adding working keys keeps all commitments and withdrawals intact. An old post can still prove the original association against a later compatible history. Never let that post restore an earlier signer or approve a newly installed key.
 
-Claims are optional and public by choice. No Keys account, registry, verifier service, witness or scheduled refresh is involved. Users can exchange IDs, contacts and evidence directly. Only checking a site's current response requires reaching it. A file or screenshot alone cannot establish what that site served.
+Claims are optional and public by choice. No keys.pub account, registry, verifier service, witness or scheduled refresh is involved. Users can exchange IDs, contacts and evidence directly. Only checking a site's current response requires reaching it. A file or screenshot alone cannot establish what that site served.
 
 ## Signed commitment
 
@@ -50,9 +50,9 @@ The angle brackets are placeholders. No BOM, padding, comments, extra lines, emb
 ### Publish
 
 1. Choose the identity and site. For GitHub create a public Gist in the site's own UI with one file named `keys-pub.txt` containing temporary text. For GitLab create a public personal snippet the same way. Obtain the final resource ID first. For HTTPS choose the exact host and path below.
-2. Read the public account and resource metadata using the selected adapter. Show the normalized handle, numeric user ID, site, exact locator, Keys ID and disclosure warning for explicit review. Check the projected post size **before signing**, allowing for CRLF and the new record. If the post later outgrows a service, share contact updates directly. Stop if it cannot fit. For an offline owner transfer only public inputs and compare them on trusted displays.
+2. Read the public account and resource metadata using the selected adapter. Show the normalized handle, numeric user ID, site, exact locator, identity ID and disclosure warning for explicit review. Check the projected post size **before signing**, allowing for CRLF and the new record. If the post later outgrows a service, share contact updates directly. Stop if it cannot fit. For an offline owner transfer only public inputs and compare them on trusted displays.
 3. Generate the opening. Use the [single owner journal](history.md#3-state-transitions-and-recovery) to commit the exact Claim and opening before export. After an interruption resume that event. Never sign a competing successor. A signed event is independent of whether posting succeeds.
-4. Export the line. Paste or upload it at that same resource using the site's own publishing tools. Re-fetch it as a public reader and require a match to this exact I, R and C. If posting fails, retry at the same location with the same opening and a complete current history. For a new location issue a new Claim. No site credentials go to Keys.
+4. Export the line. Paste or upload it at that same resource using the site's own publishing tools. Re-fetch it as a public reader and require a match to this exact I, R and C. If posting fails, retry at the same location with the same opening and a complete current history. For a new location issue a new Claim. The client never needs site credentials.
 
 ### Check a site
 

@@ -1,4 +1,4 @@
-# Keys Protocol 1 · identity history
+# Keys.pub Protocol 2 · identity history
 
 Alice hands Bob a contact file or a [self-contained ID](#one-id-for-both-roles). Bob verifies the history on his Mac and compares its details with Alice. Later she can give him a new copy to add or rotate working keys, publish or revoke a [site claim](claims.md), or retire the identity. A valid copy proves what the owner signed. It cannot prove that no later copy exists.
 

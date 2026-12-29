@@ -1,14 +1,14 @@
-# Keys Protocol 1 · files and standalone signatures
+# Keys.pub Protocol 2 · files and standalone signatures
 
 **Send a file** through the selected [MLS conversation](groups.md). The same bytes can travel over a peer connection or by file. Send one encrypted attachment to the approved roster. To reach a different audience, select or create the corresponding conversation before encrypting.
 
-**Export an archive** creates an independently decryptable object for independently verified recipient keys. It can travel outside Keys and be reopened. Never create a durable copy as part of a send or fall back to export on delivery failure. Standalone signatures remain available for text and files.
+**Export an archive** creates an independently decryptable object for independently verified recipient keys. It can travel outside a conversation and be reopened. Never create a durable copy as part of a send or fall back to export on delivery failure. Standalone signatures remain available for text and files.
 
 [Local policy](transitions.md#local-policy) governs both formats and standalone signatures. Recheck immediately before releasing a result. Blocking a profile cancels its pending sends. Signing and Archive operations work offline. Check the [latest local history](history.md#4-contact-exchange) before new use. A peer may have changed keys since the last exchange. Saved ciphertext and signatures retain their original profile forever.
 
 ## Suite
 
-Keys Protocol 1 fixes **one HPKE suite** for [MLS](groups.md#cryptographic-profile) and Archive. Use the three HPKE columns of [MLS PQ draft 09, Table 2, row `0x0020`](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#table-2). The MLS code identifies a larger suite that also specifies its hash and signature scheme. Never serialize that code as an HPKE algorithm ID or add a suite selector to a file.
+Keys.pub Protocol 2 fixes **one HPKE suite** for [MLS](groups.md#cryptographic-profile) and Archive. Use the three HPKE columns of [MLS PQ draft 09, Table 2, row `0x0020`](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#table-2). The MLS code identifies a larger suite that also specifies its hash and signature scheme. Never serialize that code as an HPKE algorithm ID or add a suite selector to a file.
 
 | HPKE component | Identifier and algorithm |
 | --- | --- |
@@ -18,9 +18,9 @@ Keys Protocol 1 fixes **one HPKE suite** for [MLS](groups.md#cryptographic-profi
 
 Use [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180.html#section-6.1) with the hybrid mapping in [HPKE PQ draft 05 §4](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html#section-4) and [concrete hybrid KEMs draft 04 §4.2](https://www.ietf.org/archive/id/draft-irtf-cfrg-concrete-hybrid-kems-04.html#section-4.2). Use the provider's specified KEM derivation and combiner unchanged, including SHAKE256 and SHA3-256 internally. The HPKE KDF selection does not replace either. Use maintained providers. Reject unsupported versions or suites without negotiation, probing or retry.
 
-Share implementations only. MLS owns its init, leaf and tree keys, labels and contexts. Archive generates independent, durable recipient keys and uses only the [slot inputs below](#archive-envelope). Never reuse seeds, key pairs, encapsulation randomness or HPKE contexts across roles. Both file formats use [ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439.html#section-2.8) directly for chunks with independent file keys. Apply the [Keys hash and signature rules](history.md#2-verify-before-decoding) to standalone and archive signatures.
+Share implementations only. MLS owns its init, leaf and tree keys, labels and contexts. Archive generates independent, durable recipient keys and uses only the [slot inputs below](#archive-envelope). Never reuse seeds, key pairs, encapsulation randomness or HPKE contexts across roles. Both file formats use [ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc8439.html#section-2.8) directly for chunks with independent file keys. Apply the [Protocol 2 hash and signature rules](history.md#2-verify-before-decoding) to standalone and archive signatures.
 
-Require ML-KEM encapsulation key validation and strict X25519 public input checks (canonical 32-byte little-endian u below 2²⁵⁵−19, reject low-order inputs). Require rejection of all-zero X25519 agreements by the provider in both directions. Preserve ML-KEM implicit rejection. Treat failures uniformly. Verify these Keys requirements separately from successful interoperability examples before choosing a production provider.
+Require ML-KEM encapsulation key validation and strict X25519 public input checks (canonical 32-byte little-endian u below 2²⁵⁵−19, reject low-order inputs). Require rejection of all-zero X25519 agreements by the provider in both directions. Preserve ML-KEM implicit rejection. Treat failures uniformly. Verify these Protocol 2 requirements separately from successful interoperability examples before choosing a production provider.
 
 ## Signed content
 
@@ -52,11 +52,11 @@ A [one-key identity](groups.md#from-one-key-to-a-group) can send and receive att
 
 A file may be up to 64 GiB. An MLS application frame in this profile is at most 128 KiB. Encrypt the file once with an independent random key. Send only a small descriptor inside an [MLS PrivateMessage](https://www.rfc-editor.org/rfc/rfc9420.html#section-15). The encrypted object travels separately, so a delayed or missing object never blocks later messages.
 
-This is a Keys application format. The [MLS attachments proposal](https://datatracker.ietf.org/doc/html/draft-sullivan-mls-attachments-01) also separates the file from its reference. Keys uses its existing chunk format and an independent key delivered inside the message. No exporter, extra key agreement, recipient slots or per-file signature is required. The sender's MLS authentication covers the descriptor, including the exact digest of the encrypted bytes.
+Protocol 2 defines this format. The [MLS attachments proposal](https://datatracker.ietf.org/doc/html/draft-sullivan-mls-attachments-01) also separates the file from its reference. Protocol 2 uses its existing chunk format and an independent key delivered inside the message. No exporter, extra key agreement, recipient slots or per-file signature is required. The sender's MLS authentication covers the descriptor, including the exact digest of the encrypted bytes.
 
 ### Descriptor and object
 
-Use [Keys binary conventions](history.md#1-identity-and-authority). Let G be the 48-byte MLS group ID, e the sending MLS epoch and I the full 48-byte identity ID authorized for the authenticated sending leaf in that epoch. Use the original MLS context when receiving, including during catch-up. L counts the original plaintext bytes. Use a random 32-byte message ID and fresh random 32-byte content key C per attachment. The creation time is unsigned Unix time in seconds.
+Use [Protocol 2 binary conventions](history.md#1-identity-and-authority). Let G be the 48-byte MLS group ID, e the sending MLS epoch and I the full 48-byte identity ID authorized for the authenticated sending leaf in that epoch. Use the original MLS context when receiving, including during catch-up. L counts the original plaintext bytes. Use a random 32-byte message ID and fresh random 32-byte content key C per attachment. The creation time is unsigned Unix time in seconds.
 
 ```
 prefix     = 01 || 04 || messageID[32] || u64(L) || u64(created)
