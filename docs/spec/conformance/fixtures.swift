@@ -103,6 +103,34 @@ for frame in chain {
     contact += frame
 }
 
+// A separate owner history, with synthetic public accounts and no network I/O.
+func claimExamples() throws -> [String: Any] {
+    func field(_ value: String) -> Data { Data([UInt8(value.utf8.count)]) + Data(value.utf8) }
+    let signer = try TestSigner(40)
+    let id = identity(signer)
+    let gist = field(String(repeating: "ab", count: 16))
+    let github = Data([1]) + number(9_007_199_254_740_993) + field("alice") + gist
+    let gitlab = Data([2]) + number(42) + field("alice.dev") + number(7)
+    let host = Data([3]) + field("example.org")
+    let openings = [seed(45) + github, seed(46) + gitlab, seed(47) + host, seed(48) + github]
+    let commitments = openings.map { hash(domain("claim") + id + Data([1]) + $0) }
+    let events: [(UInt8, Data)] = [
+        (1, try working(41)), (4, commitments[0]), (4, commitments[1]), (4, commitments[2]),
+        (2, try working(43)), (5, commitments[0]), (4, commitments[3]), (3, Data())
+    ]
+    var bundle = id + Data([1]) + signer.publicKey
+    var prev = id
+    for (i, event) in events.enumerated() {
+        let frame = try history(signer, i+1, prev, event.0, event.1)
+        bundle += shortNumber(frame.count) + frame
+        prev = head(frame)
+    }
+    return [
+        "contact": bundle.base64EncodedString(),
+        "openings": openings.map { $0.base64EncodedString() }
+    ]
+}
+
 let message = Data("Hello, Keys!\n".utf8)
 func signature(_ binding: Data?, _ mode: UInt8, over data: Data = message) throws -> Data {
     let sk = try TestSigner(4)
@@ -175,6 +203,7 @@ func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
     return try header + chunks(plaintext, key: key, binding: binding)
 }
 let examples: [String:Any] = try [
+    "claims": claimExamples(),
     "signerID": keyID(TestSigner(4)).base64EncodedString(),
     "contact": contact.base64EncodedString(),
     "identity": alice.base64EncodedString(), "history": chain.map { $0.base64EncodedString() },

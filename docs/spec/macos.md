@@ -9,7 +9,7 @@ The reference is the [v0.2.4 macOS release](https://github.com/keys-pub/app/rele
 | Area and reference | Released behavior | Proposed first release |
 | --- | --- | --- |
 | [Keys](https://github.com/keys-pub/app/tree/v0.2.4/src/renderer/key) | Generate EdX25519 or X25519, label, search, import, export and remove. Link an account and inspect history. | Create one owner key, a working signer and an Archive key. Show the stable identity ID and signed history. |
-| [Identity](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/user/sign.tsx) | GitHub, Twitter, Reddit and HTTPS posting flows. | Exchange signed contact files, compare checkpoints and use local labels. No account linking or remote name lookup. |
+| [Identity](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/user/sign.tsx) | GitHub, Twitter, Reddit and HTTPS posting flows. | Exchange signed contacts, compare checkpoints and use local labels. Optionally publish, check and revoke [GitHub, GitLab and HTTPS claims](claims.md) directly. |
 | [Crypto](https://github.com/keys-pub/app/tree/v0.2.4/src/renderer/encrypt) | Text and files, multiple recipients, sender selection, include self and sign options, decrypt, sign and verify. | Retain the workflows with [new message formats](messages.md). Offer MLS attachments, Archive export and standalone signatures. Keep conversations in separate direct and group views. |
 | [Secrets](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/secrets/edit.tsx) | Passwords, generator, notes, search, edit and removal. | Local encrypted passwords and notes. Keep secrets out of exported contacts, chat metadata and diagnostics. |
 | [Settings](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/settings/index.tsx) | General, Vault, Auth, FIDO2 and Debug. [Provisions](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/auth/provisions.tsx) include password, paper key and FIDO2. [Vault](https://github.com/keys-pub/app/blob/v0.2.4/src/renderer/vault/index.tsx) has opt-in sync and device enrollment. | Local unlock, lock policy, recovery and backup status. Defer cloud sync, hardware provisioning and authenticator management. Omit raw database browsing. |
@@ -26,7 +26,7 @@ The new app has a separate identity and data container. No key, message, vault, 
 
 ### Interface contract
 
-Rust provides asynchronous operations to unlock and lock, list public summaries, import and export, inspect a contact, compare checkpoints, rotate or retire keys, prepare recipients, process a text buffer or file stream, and manage secrets. Each operation returns an ID, typed progress and a terminal result. Provide cancellation. Translate stable error categories in Swift. Do not propagate untrusted peer strings into error dialogs.
+Rust provides asynchronous operations to unlock and lock, list public summaries, import and export, inspect a contact, compare checkpoints, rotate or retire keys, prepare or revoke a claim, check a public post, prepare recipients, process a text buffer or file stream, and manage secrets. Each operation returns an ID, typed progress and a terminal result. Provide cancellation. Translate stable error categories in Swift. Do not propagate untrusted peer strings into error dialogs.
 
 A preparation handle binds the relevant profiles, their local policy revisions, exact key IDs, operation, input, selected mode, evidence snapshot, destination and session generation. Reconfirm after any change. Confirm once. Reject stale handles even if Swift reuses a view. Pass opened file handles where feasible, stage output privately and check input stability. Separate public metadata from sensitive outputs in memory and logs. Version the binding, encrypted store and export format independently of the public wire protocol.
 
@@ -44,7 +44,7 @@ A preparation handle binds the relevant profiles, their local policy revisions, 
 
 ### Create and manage an identity
 
-- Show the full 88-character identity ID (`keys1…`), owner public key, working signer (`ksig1…`), Archive key, sequence, head, history and backup status. Allow copying and wrapping. Never authorize a truncated ID.
+- Show the full 88-character identity ID (`keys1…`), owner public key, working signer (`ksig1…`), Archive key, [working pair fingerprint](history.md#what-a-fingerprint-identifies), sequence, head, history and backup status. Allow copying and wrapping. Never authorize a truncated ID.
 - Generate one owner key and separate working keys. Require a separate local authentication step before using the owner key. Offer offline custody using the same signed events. The signing device checks its journal, the proposed keys and the exact effect of the operation. A working signer cannot authorize a new key.
 - [Rotate](history.md#3-state-transitions-and-recovery) both working keys together. Review chat and pending-transfer effects, test private-to-public correspondence, test decryption and commit the local state before handing out an updated bundle. Keep old Archive secrets for reading only if explicitly requested. Verify the new backup.
 - Distinguish local removal, rotation and permanent retirement. A retirement has no effect on a peer until it reaches them. Show which files will be lost before deleting the last matching decryption key. Retain retirement and replacement records.
@@ -54,12 +54,13 @@ A preparation handle binds the relevant profiles, their local policy revisions, 
 
 ### Exchange and verify a contact
 
-Search only saved contacts by local label or full ID. Offer “Export contact” and “Import contact” for the exact [binary bundle](history.md#4-contact-exchange). A file can arrive by any chosen channel. Do not infer a person's name or trust from the channel, filename or label. Rust checks the whole bundle before presenting a confirmation.
+Search saved contacts by local label or short ID. Offer “Copy ID” for the stable 88 characters and “Copy ID with keys” for the complete [self-contained ID](history.md#one-id-for-both-roles). Pasting the latter on a clean Mac supplies both public keys offline. Pasting an unknown short ID requests the complete contact. Never silently discard a damaged suffix. Offer “Export contact” and “Import contact” for the same [binary bundle](history.md#4-contact-exchange). A file can arrive by any chosen channel. Do not infer a person's name or trust from the channel, filename or label. Rust checks the whole bundle before presenting a confirmation.
 
 | Evidence | What Swift shows | Permitted action |
 | --- | --- | --- |
 | Valid first import | “Compare with owner” with full profile, ID, decimal sequence and Base64url head | Compare against an independent trusted display. Confirm the exact checkpoint to enable personal use. |
-| Compared contact | “Verified locally” with the observed sequence and head | Use the accepted working keys. Offer comparison again. Never claim global freshness. |
+| Compared contact | “Verified locally” with the compared checkpoint and latest observed checkpoint | Use the accepted working keys. Offer comparison again. Never claim global freshness. |
+| Only claim changes | Show the new history head and unchanged key generation | Preserve existing approvals. Never clear “Keys changed” without comparison. |
 | Valid rotation | “Keys changed” with old and new checkpoints | Disable the prior generation immediately. Compare before enabling the new one. |
 | Older copy or replay | “Older copy” or “Already saved” | Keep the stored history. |
 | Authenticated fork | “Conflicting history” | Freeze the identity and preserve both copies. Verify a replacement independently. |
@@ -67,6 +68,14 @@ Search only saved contacts by local label or full ID. Offer “Export contact”
 | Missing or invalid evidence | Reason for failure without unverified claims | Reject the input without changing the saved contact. |
 
 **Pass condition.** Import the creation and rotation examples in both orders. Comparing just the ID cannot confirm a newer generation. A corrupt suffix has no partial effect. A different valid successor at a saved position blocks use.
+
+### Public claims
+
+- **Publish.** Choose GitHub Gist, GitLab personal snippet or HTTPS host. Follow the [publication steps](claims.md#publish). Rust validates the chosen resource, computes the exact disclosure and journals the signed event. Swift shows the site, handle and numeric account ID where applicable, destination, owner ID and what will become public before owner authentication. Copy the single line explicitly. Leave publishing and site credentials in the user's browser. Check the public result when requested.
+- **Check.** Importing a contact makes no requests. Offer a separate “Check site” action for an explicitly selected locator. Show the destination first. Rust enforces [network and decoding rules](claims.md#check-a-site) and reports signed status, site observation with local check time, and personal comparison independently. Distinguish “Not checked”, “Unavailable”, “Post missing”, “Different post”, “Matched at…” and “Revoked by owner”. Never use a site name as an automatic recipient or change a saved label.
+- **Revoke.** Show the original claim, commitment and destination if known. Explain that site deletion alone is insufficient. After owner confirmation allow offline withdrawal, export of an updated contact and optional replacement of the post. Keep old observations labeled as historical.
+
+**Pass condition.** On an empty offline Mac paste the full ID and recover both public keys without enabling a send. Publish a test claim, recheck it, then remove site access and revoke offline. Import the newer contact on another Mac and replay the old post. It remains revoked. Repeat with a rename, reused handle, altered destination, offline check and unconfirmed key rotation. None of these actions can approve keys.
 
 ### Respond to a profile change
 

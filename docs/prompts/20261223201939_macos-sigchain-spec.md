@@ -194,3 +194,19 @@ Can we handle network partitions and resolve conflicting membership changes auto
 ## Delegated automatic reconnection verification
 
 Monitor the automatic MLS reconnection change on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --json headRefOid,statusCheckRollup until all checks finish, including queued runners. Retry jobs canceled before they start. Fix failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge or change settings. Report the verified final SHA and each check result. This delegated prompt is already logged.
+
+## Follow-up on public account claims and portable keys
+
+Does the new protocol handle publishing and verifying signed claims on sites like github?
+
+Ok lets add support for publishing, verifying and revoking signed claims on GitHub and other sites without requiring centralized infrastructure. Update the spec and whitepaper.
+
+Also the old design used a key id which was actually both the signing and encryption key (via conversion). Can the new protocol adopt the same system with the new key format?
+
+Are you sure there is no way to turn an id into a key like we did in v1? ARE YOU REALLY SURE!?!?!?
+
+Can ids be a fingerprint (signed output from the key)... should we have key rotations force a whole new identity to keep this idea?
+
+## Delegated verification of the claims update
+
+Monitor the public claims and self-contained ID change on keys-pub/keys PR #176 on spec/macos-sigchain-v2 with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup until all checks finish, including queued runners. Retry jobs canceled before they start. Fix failures within scope without weakening checks, commit and push any fixes and monitor the new head again. Do not merge, deploy or change settings. Report the verified final SHA and each check result. This prompt is already logged.

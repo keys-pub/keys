@@ -13,7 +13,7 @@ These rules take precedence over ordinary identity, messaging, file and recovery
 
 ## One version, one profile
 
-Version `01` fixes all algorithms, domains, lengths and acceptance rules. Changing even one of those after publication requires a new reviewed profile. Keep the verifier for each profile isolated. No remote algorithm selection, trial decoding, downgrade on failure, or hash substitution inside an existing object. A larger digest alone cannot supply a trusted migration path.
+Version `01` fixes all algorithms, domains, lengths and acceptance rules. Changing even one of those after the profile is frozen for release requires a new reviewed profile. Keep the verifier for each profile isolated. No remote algorithm selection, trial decoding, downgrade on failure, or hash substitution inside an existing object. A larger digest alone cannot supply a trusted migration path.
 
 Use the pinned profile, media type or explicit import choice to select exactly one installed reader. Check its internal version and authentication. A future profile needs distinct text prefixes and unambiguous file identification. It need not put its version at byte 48. Never search for a plausible version inside arbitrary bytes. Store profile and object type alongside every key, pin, checkpoint, outbox item, group, archive and verification result.
 
@@ -22,6 +22,7 @@ Maintain a release inventory of every dependency, including transitive uses insi
 | Where SHA-384 is used in version 1 | What needs review or replacement |
 | --- | --- |
 | Identity and signer IDs, history heads and epochs | Pin comparison, key authorization, replay and retirement |
+| Claim commitments and self-contained IDs | Owner, service, account, post, withdrawal and prefix checks |
 | Content, leaf key and ciphertext hashes | Attribution of files, archive signatures, KeyPackages and attachments |
 | MLS group policy, transcript, references and HKDF | Membership, message authentication, key schedule and pending welcomes |
 | Archive HPKE with HKDF-SHA384 and file bindings | Key wrapping, signed headers, chunk context and previously distributed copies |
@@ -34,14 +35,14 @@ A concern about one hash property does not establish that other uses, including 
 Each installed profile is **allowed** or **blocked** on this device. An allowed profile remains usable under its normal rules without renewal. Elapsed time, clock changes, loss of connectivity and other people's choices cannot change this setting. An unsupported profile is unavailable. Never let a peer select a fallback.
 
 - **Advisories are information.** The user may learn about a concern through researchers, software release notes, an offline copy or a contact. Check the evidence through independent sources. No advisory, signature, imported file or message can change local policy, install code or select a new pin. The protocol defines no advisory wire format or polling service.
-- **Block locally.** Accept an explicit authenticated local action using the installed profile identifier. It must work without running that profile's cryptography, consulting a clock or looking up an identity. Cancel pending approvals, sends, transfers and retries for that profile. Suppress trusted results and forbid new uses. Preserve access to unaffected profiles and [limited recovery](#existing-files-and-signatures). A block makes no statement to other devices. Apply it separately on each device.
+- **Block locally.** Accept an explicit authenticated local action using the installed profile identifier. It must work without running that profile's cryptography, consulting a clock or looking up an identity. Cancel pending approvals, sends, transfers, claim operations and retries for that profile. Suppress trusted results and forbid new uses. Preserve access to unaffected profiles and [limited recovery](#existing-files-and-signatures). A block makes no statement to other devices. Apply it separately on each device.
 - **Review before resuming.** After a false alarm, require an explicit, separately authenticated local decision based on independent review. Never reactivate a retired identity, revert a migrated contact, reinstate disputed trust or reuse pending work. If confidence has been lost, leave the profile blocked.
 - **Separate scope.** A verified retirement closes one identity. A compromised owner should normally cause that identity alone to be quarantined. Neither action affects unrelated contacts.
 
 ### Commit and restore
 
 1. Maintain a local revision for each profile. Advance it on every policy change. If storage fails or the revision would wrap, deny new use until safe recovery. Bind prepared work to the relevant profile revisions, identity and roster checkpoints, and session. A two-profile decision checks both revisions. Check before private key use and again immediately before committing, releasing data or retrying. Serialize release with local policy changes. A block followed by permission still invalidates earlier confirmations. Bytes already released cannot be recalled.
-2. Persist local policy, owner journals, retired or superseded identities, contact checkpoints and the minimum accepted profile for each migrated contact. Protect these records against rollback separately from restorable vault data. Commit each decision atomically. Never relax a block, lower a contact's accepted profile or resurrect an earlier key from a backup.
+2. Persist local policy, owner journals, retired or superseded identities, observed and compared checkpoints, claim withdrawals, conflicts and the minimum accepted profile for each migrated contact. Protect these records against rollback separately from restorable vault data. Commit each decision atomically. Never relax a block, lower a contact's accepted profile or resurrect an earlier key from a backup.
 3. A backup cannot prove it is current. If protected state is missing or inconsistent, withhold new trust and signing for affected records. Re-establish policy locally, compare contact checkpoints again and follow the [owner recovery rules](history.md#loss-or-theft). A clean install may create unrelated new local identities offline.
 
 ### Software updates
@@ -56,6 +57,8 @@ Use the ordinary [contact exchange](history.md#4-contact-exchange) for all repla
 2. **Verify.** Alice selects the exact saved entry to replace and replays the new bundle under its own allowed profile. Reject a conflicting, retired or previously superseded destination. Independently compare the new profile, complete ID, sequence and full head. A familiar label, the old chat or an old signature cannot confirm the new keys.
 3. **Confirm locally.** Bind approval to the saved entry, destination checkpoint and both local policy revisions. The source may be blocked. Use its saved data only to identify the entry, without invoking the affected cryptography. Atomically record the independent pin, mark the old entry historical and invalidate old pending work. Do not merge conversations, change recipients of queued data or override another pin.
 4. **Finish.** Bob stops using the old identity. If the old key and algorithm are still trustworthy, he can send a signed retirement separately. It carries no replacement instructions. Each contact must update independently. If interrupted, keep incomplete replacements pending and any earlier block in force.
+
+**Public claims.** Keep past [site observations](claims.md) with their original profile and owner. A surviving post cannot transfer approval or authorize a replacement. Use a fresh opening and new signature for each desired link. If safe, withdraw or retire old claims and distribute that history directly. A blocked profile stays blocked even if its old post is still visible. Removing a post remains possible without the old cryptography.
 
 ## Emergency after trust is lost
 

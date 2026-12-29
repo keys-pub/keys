@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 
 const OP: usize = 8 + HASH_LEN; // offset in the authenticated body
 const TERMINAL: usize = SIGNED_HEADER + OP + 1 + SIG;
+const CLAIM: usize = TERMINAL + HASH_LEN;
 const INSTALL: usize = TERMINAL + PUBLIC_KEY + 1216;
 const HEADER: usize = SIGNED_HEADER + PUBLIC_KEY;
 const MAX_FRAMES: usize = 1024;
-const MAX_BUNDLE: usize = HEADER + (INSTALL + 2) * (MAX_FRAMES - 1) + 2 + TERMINAL;
+pub(super) const MAX_BUNDLE: usize = HEADER + (INSTALL + 2) * (MAX_FRAMES - 1) + 2 + TERMINAL;
 pub(super) const CREATED_END: usize = HEADER + 2 + INSTALL;
 pub(super) const ROTATED_END: usize = CREATED_END + 2 + INSTALL;
 
@@ -18,7 +19,7 @@ fn receive<T>(
     owner: &Public,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Option<T> {
-    if !matches!(frame.len(), INSTALL | TERMINAL)
+    if !matches!(frame.len(), INSTALL | CLAIM | TERMINAL)
         || frame[..ID_LEN] != id.0
         || frame[ID_LEN] != VERSION
         || identity_id(owner) != *id
@@ -41,10 +42,21 @@ pub(super) struct Checkpoint {
 }
 
 pub(super) struct History<'a> {
-    owner: &'a [u8],
+    pub owner: &'a [u8],
     prefixes: Vec<&'a [u8]>,
     pub pin: Checkpoint,
+    pub working_epoch: HashBytes,
+    pub working_keys: Option<(&'a [u8], &'a [u8])>,
+    pub active: BTreeSet<HashBytes>,
+    pub revoked: BTreeSet<HashBytes>,
     pub retired: bool,
+}
+
+// Leave room for each outstanding withdrawal and a final retirement.
+fn room_to_close(sequence: u64, active: usize) -> bool {
+    sequence
+        .checked_add(active as u64)
+        .is_some_and(|total| total < MAX_FRAMES as u64)
 }
 
 // Production code also needs the provider and component checks in the spec.
@@ -69,6 +81,10 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
             sequence: 0,
             head: id.0,
         },
+        working_epoch: id.0,
+        working_keys: None,
+        active: BTreeSet::new(),
+        revoked: BTreeSet::new(),
         retired: false,
     };
     let mut used = BTreeSet::from([raw]);
@@ -85,40 +101,57 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         })??;
         let prefix = &frame[..frame.len() - SIG];
         let arg = &prefix[SIGNED_HEADER + OP + 1..];
+        let head = hash(&input("head", prefix));
         match op {
-            1 | 2
-                if (next == 1) == (op == 1)
-                    && next < MAX_FRAMES as u64
-                    && frame.len() == INSTALL =>
-            {
+            1 | 2 if (next == 1) == (op == 1) && frame.len() == INSTALL => {
                 let (content, archive) = arg.split_at(PUBLIC_KEY);
                 let (ml_kem, x25519) = archive.split_at(1184);
                 if !used.insert(content) || !used.insert(ml_kem) || !used.insert(x25519) {
                     return None;
                 }
+                state.working_epoch = head;
+                state.working_keys = Some((content, archive));
             }
-            3 if next > 1 && arg.is_empty() => state.retired = true,
+            3 if next > 1 && arg.is_empty() => {
+                state.retired = true;
+                state.working_keys = None;
+            }
+            4 | 5 if next > 1 => {
+                let c: HashBytes = arg.try_into().ok()?;
+                let valid = if op == 4 {
+                    !state.revoked.contains(&c) && state.active.insert(c)
+                } else {
+                    state.active.remove(&c) && state.revoked.insert(c)
+                };
+                if !valid {
+                    return None;
+                }
+            }
             _ => return None,
+        }
+        if !state.retired && !room_to_close(next, state.active.len()) {
+            return None;
         }
         state.prefixes.push(prefix);
         state.pin.sequence = next;
-        state.pin.head = hash(&input("head", prefix));
+        state.pin.head = head;
         rest = tail;
     }
     (!state.prefixes.is_empty()).then_some(state)
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Change {
+pub(super) enum Change {
     Unrelated,
     Identical,
     Older,
+    ClaimsOnly,
     ReviewRotation,
     Retire,
     Conflict,
 }
 
-fn compare(saved: &History, incoming: &History) -> Change {
+pub(super) fn compare(saved: &History, incoming: &History) -> Change {
     if saved.owner != incoming.owner || saved.pin.id != incoming.pin.id {
         return Change::Unrelated;
     }
@@ -130,6 +163,8 @@ fn compare(saved: &History, incoming: &History) -> Change {
         Change::Conflict
     } else if incoming.retired {
         Change::Retire
+    } else if incoming.working_epoch == saved.working_epoch {
+        Change::ClaimsOnly
     } else {
         Change::ReviewRotation
     }
@@ -167,7 +202,7 @@ fn one_owner_creates_rotates_and_retires() {
     assert_eq!(compare(&last, &last), Change::Identical);
 }
 
-fn append(bundle: &[u8], frame: &[u8]) -> Vec<u8> {
+pub(super) fn append(bundle: &[u8], frame: &[u8]) -> Vec<u8> {
     [bundle, &(frame.len() as u16).to_be_bytes(), frame].concat()
 }
 
@@ -215,7 +250,7 @@ fn reject_before_decoding() {
             None::<()>
         )
     };
-    for size in [0, ID_LEN, SIGNED_HEADER, TERMINAL, frame.len() - 1] {
+    for size in [0, ID_LEN, SIGNED_HEADER, TERMINAL, CLAIM, frame.len() - 1] {
         reject(&frame[..size]);
     }
     for i in [
@@ -245,6 +280,19 @@ fn reject_before_decoding() {
     let mut extra = frame.clone();
     extra.extend_from_slice(&frame[prefix.len()..]);
     reject(&extra);
+}
+
+#[test]
+fn outstanding_claims_always_leave_space_for_withdrawals() {
+    assert_eq!(CLAIM, 2574);
+    assert!(room_to_close(512, 511));
+    assert!(!room_to_close(513, 511));
+    for n in 0..=511 {
+        assert!(room_to_close(512 + n, 511 - n as usize));
+    }
+    assert!(!room_to_close(1023, 1));
+    assert!(!room_to_close(1024, 0));
+    assert!(!room_to_close(u64::MAX, 1));
 }
 
 #[test]
@@ -307,6 +355,8 @@ fn valid_signature_alone_does_not_authorize_a_transition() {
         frame(1, [0; HASH_LEN], 1, &keys),
         frame(1, pin.id, 2, &keys),
         frame(1, pin.id, 3, &[]),
+        frame(1, pin.id, 4, &pin.head),
+        frame(1, pin.id, 5, &pin.head),
         frame(1, pin.id, 1, &[]),
     ] {
         assert!(replay(&append(&bundle[..HEADER], &f)).is_none());
@@ -314,6 +364,8 @@ fn valid_signature_alone_does_not_authorize_a_transition() {
     for f in [
         frame(2, pin.head, 1, &keys),
         frame(2, pin.head, 4, &keys),
+        frame(2, pin.head, 5, &pin.head),
+        frame(2, pin.head, 6, &pin.head),
         frame(2, pin.head, 3, &keys),
         frame(2, pin.head, 2, &[]),
         frame(3, pin.head, 2, &keys),
@@ -346,10 +398,12 @@ fn identical_prefix_is_idempotent_and_a_longer_fork_is_not_an_update() {
     let second = replay(&bundle[..ROTATED_END]).unwrap();
     let prefix = second.prefixes[1];
     let retry = append(first, &sign_test(1, "history", prefix));
-    assert_eq!(
-        compare(&second, &replay(&retry).unwrap()),
-        Change::Identical
-    );
+    let resigned = replay(&retry).unwrap();
+    assert_ne!(retry, bundle[..ROTATED_END]); // Different signatures on exactly the same prefix.
+    assert_eq!(compare(&second, &resigned), Change::Identical);
+    assert_eq!(second.pin.id, resigned.pin.id);
+    assert_eq!(second.working_epoch, resigned.working_epoch);
+    assert_eq!(second.pin.head, resigned.pin.head);
     let mut changed = prefix.to_vec();
     changed[SIGNED_HEADER + OP + 1..].copy_from_slice(&working(7));
     let other = append(first, &sign_test(1, "history", &changed));

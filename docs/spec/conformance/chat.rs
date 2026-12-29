@@ -143,24 +143,28 @@ fn expansion_invitation_matches_the_agreed_welcome() {
 }
 
 #[test]
-fn roster_review_is_scoped_to_one_group_and_checkpoint() {
+fn roster_review_survives_claims_for_one_group_and_working_epoch() {
     let v = fixtures();
-    let contact = bytes(&v["contact"]);
-    let first = history::replay(&contact[..history::CREATED_END])
-        .unwrap()
-        .pin;
-    let next = history::replay(&contact[..history::ROTATED_END])
-        .unwrap()
-        .pin;
+    let contact = bytes(&v["claims"]["contact"]);
+    let at = |i: usize| history::replay(&contact[..claims::ENDS[i]]).unwrap();
+    let first = at(0);
     let group = [17; HASH_LEN];
     let other = [18; HASH_LEN];
     // Personal use (including direct chat and Archive) has no group ID.
-    let reviewed = (Some(group), first);
-    let permits = |scope, checkpoint| reviewed == (scope, checkpoint);
-    assert!(permits(Some(group), first));
-    assert!(!permits(Some(other), first));
-    assert!(!permits(None, first));
-    assert!(!permits(Some(group), next));
+    let permits = |scope, observed: &history::History| {
+        scope == Some(group)
+            && matches!(
+                history::compare(&first, observed),
+                history::Change::Identical | history::Change::ClaimsOnly
+            )
+    };
+    assert!(permits(Some(group), &first));
+    assert!(permits(Some(group), &at(3)));
+    assert!(!permits(Some(other), &first));
+    assert!(!permits(None, &first));
+    assert!(!permits(Some(group), &at(4)));
+    assert!(!permits(Some(group), &at(6))); // A later claim cannot approve the rotation.
+    assert!(!permits(Some(group), &at(7)));
 }
 
 // Application policy over MLS-provider-verified events, not an MLS wire decoder.

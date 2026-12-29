@@ -1,6 +1,6 @@
 # Keys Protocol 1 · identity history
 
-Alice hands Bob a contact file. Bob verifies the history on his Mac and compares its details with Alice. Later she can give him a new copy to rotate her working keys or retire the identity. A valid copy proves what the owner signed. It cannot prove that no later copy exists.
+Alice hands Bob a contact file or a [self-contained ID](#one-id-for-both-roles). Bob verifies the history on his Mac and compares its details with Alice. Later she can give him a new copy to rotate working keys, publish or revoke a [site claim](claims.md), or retire the identity. A valid copy proves what the owner signed. It cannot prove that no later copy exists.
 
 **Binary conventions.** Unsigned integers are big-endian. Single octets in layouts are hexadecimal. `||` concatenates bytes. `H` returns all 48 bytes of SHA-384. `D(label)` is ASCII `keys.pub/`, the exact case-sensitive ASCII label and one NUL. Use checked arithmetic and enforce bounds while reading. [Local policy](transitions.md#local-policy) applies before starting work and at release.
 
@@ -20,6 +20,20 @@ Encode both IDs as exactly **88 lowercase [Bech32m](https://github.com/bitcoin/b
 
 For every ML-DSA-44 role require an approved random bit generator providing at least 192 bits of security strength for a fresh 32-byte seed. [FIPS 204 §3.6.1](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) requires this for category 2. Seed length alone does not establish generator strength. Use maintained providers, canonical encodings, pure ML-DSA-44 with empty context and fresh hedged signing randomness. Stop if required randomness is unavailable. Sign the exact domain and record bytes. No prehash variant, algorithm negotiation or fallback. MLS retains its standard labeled inputs.
 
+### What a fingerprint identifies
+
+Use the existing digests for three distinct questions. Never substitute one for another.
+
+| Question | Compare | When it changes |
+| --- | --- | --- |
+| Is this the same owner? | I and the exact R under this profile | A new owner key or profile means a new identity. |
+| Is this the same working pair? | The head of the last Create or Rotate, called the **working epoch** | Each rotation changes it, along with both working keys and the individual signer ID K. |
+| Do we have the same history? | Sequence, current head and authenticated prefixes | Every event, including a claim or withdrawal, advances the head. |
+
+The owner signs I and the exact working keys together on installation. The working epoch fingerprints the **signed prefix** P defined below. Hash P after signature verification, excluding the signature itself. Compare the full 48 bytes and display them as 64 unpadded Base64url characters when requested. A stored signature could itself be hashed, but [hedged ML-DSA](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) (§3.4) can give different signatures for identical P. Relying on a particular signature would require preserving and distributing that exact copy. Verification still needs the public key and message.
+
+Creating a new identity at every rotation would also work as a policy for immutable key pairs. It would require fresh contact bindings, claims and group membership decisions for routine maintenance. Keep I stable instead. A rotation blocks old keys and needs a new comparison. Changing the owner or profile requires [independent replacement](transitions.md#replacing-an-identity). If control is disputed, freeze the old identity.
+
 ## 2. Verify before decoding
 
 Each event carries exactly one owner signature. The first 49 bytes identify the key and profile. The last 2,420 bytes are the signature.
@@ -32,7 +46,7 @@ head = H(D("head") || P)
 
 ```
 receive(F, I, R):
-    require len(F) in {2526, 5054}
+    require len(F) in {2526, 2574, 5054}
     require F[0:48] == I and F[48] == 01
     require H(D("identity") || 01 || R) == I
     require R matches the exact stored key if pinned
@@ -52,13 +66,16 @@ Compare authenticated prefixes exactly after checking every signature. Randomize
 | `01` | Create | Content public key (1,312 bytes), then Archive public key (1,216 bytes) | 5,054 |
 | `02` | Rotate | Both fresh working keys, same layout | 5,054 |
 | `03` | Retire | Empty | 2,526 |
+| `04` | Claim | Fresh 48-byte [commitment C](claims.md#signed-commitment) | 2,574 |
+| `05` | RevokeClaim | The 48-byte C of an active Claim in this history | 2,574 |
 
 1. Start at sequence zero with `head = I` and no working keys. Require exactly the next sequence and the full previous head. Only Create can start a chain. Create cannot recur. Reject unknown operations, wrong lengths and all trailing data.
-2. Create and Rotate install both working keys atomically. Validate key encodings and [KEM inputs](messages.md#suite). Reject reuse of the owner key, any earlier content key or either component of an earlier Archive key. The installing event's head is the working epoch. Keep old public keys for historical verification.
-3. Retire permanently ends new use. Reject every subsequent event. Permit up to 1,024 events with position 1,024 reserved for retirement. At the last working generation, prepare a new identity before another rotation is needed.
-4. On rotation or retirement invalidate superseded credentials, unused KeyPackages, invitations, send approvals and pending transfers. Stop sends to the old leaf. Follow the [MLS replacement rules](groups.md#joining-and-removing-members). Older signed data may remain valid historically. Rotation cannot recall a file or erase another person's copy.
+2. Create and Rotate install both working keys atomically. Validate key encodings and [KEM inputs](messages.md#suite). Reject reuse of the owner key, any earlier content key or either component of an earlier Archive key. The installing event's head is the [working epoch](#what-a-fingerprint-identifies). Keep old public keys for historical verification.
+3. After Create, Claim adds a never-before-used C to the active set. RevokeClaim moves exactly one active C into the permanently revoked set. Reject unknown, repeated, forward or cross-identity revocations and reuse of any C within this history. Compare all 48 bytes. Neither event needs a disclosure or a network check. Both advance the history head. Neither changes the working epoch, keys, membership or existing approval of those keys. Rotation preserves claim state.
+4. After every nonterminal event require `sequence + activeClaimCount <= 1023`. This reserves a RevokeClaim for every outstanding claim and one Retire. Use checked arithmetic. Retire can occur at any time after Create through position 1,024, closes all claims and permanently ends new use. Reject every subsequent event. Plan a new identity before exhausting space.
+5. On rotation or retirement invalidate superseded credentials, unused KeyPackages, invitations, send approvals and pending transfers. Stop sends to the old leaf. Follow the [MLS replacement rules](groups.md#joining-and-removing-members). Older signed data may remain valid historically. Rotation cannot recall a file or erase another person's copy.
 
-**Writing.** Use one active owner history writer. On the device holding the working keys, verify new key correspondence and test an Archive round trip. On the signing device, compare the proposed public keys with the working device's trusted display and review the operation. Persist the predecessor and proposed prefix before signing. Commit the signed frame, any new keys and the new checkpoint durably before exporting. After interruption recover that exact operation. Never authorize competing successors or resume an old writer from an uncertain backup. For offline custody, carry only public inputs and the signed result between devices. Verify the full previous history against the owner's journal on the signing device.
+**Writing.** Use one active owner history writer. For Create and Rotate, verify new key correspondence and test an Archive round trip on the working device. Compare the proposed public keys with its trusted display on the signing device. For claims follow the [publication and withdrawal rules](claims.md). Review the exact operation before signing. Persist the predecessor and proposed prefix before signing. Commit the signed frame, any new keys and the new checkpoint durably before exporting. After interruption recover that exact operation. Never authorize competing successors or resume an old writer from an uncertain backup. For offline custody, carry only public inputs and the signed result between devices. Verify the full previous history against the owner's journal on the signing device.
 
 ### Loss or theft
 
@@ -77,6 +94,25 @@ record = u16(len(F)) || F
 
 The header is 1,361 bytes. Require 1–1,024 records, at most 5,176,177 bytes including the header, and exact EOF. Recompute I, check every frame against the header and replay the entire history on a private copy. Do not apply a valid prefix of an invalid import. Apply a decision only if the saved state still matches the starting snapshot.
 
+### One ID for both roles
+
+Use **one identity** for signing, verifying and Archive encryption. There are two ways to carry it.
+
+- **Short ID.** The canonical 88-character `keys1…` is a stable local lookup key. Require a matching validated contact. If absent, ask for its public data. Never derive keys from the digest, silently query a directory or substitute a same-named contact.
+- **Self-contained ID.** Append one ASCII dot and unpadded [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5) of the entire bundle after the initial 48-byte I. Decode the short part to I, prepend its binary bytes to the decoded suffix, then run the ordinary bundle reader. This recovers the owner key and both working public keys offline, even on a new computer.
+
+```
+full = Bech32m("keys", I) || "." || Base64url(01 || R || record[1] || ... || record[n])
+```
+
+The checksum covers the short ID. The owner signatures authenticate the history. Require exactly one dot at byte offset 88, the identity role, 8,581–6,901,595 ASCII bytes total, canonical round trip and exact end. No padding, whitespace, ellipses or alternate alphabets. A malformed full form must never fall back to its short prefix. The full form changes on **every** event. A suffix ending at an earlier complete record may be a valid older export. Handle it by the same prefix rules as a file. Store and compare identities by profile, I and exact R. Compare histories by authenticated prefixes, never text equality. A valid earlier full form cannot prove freshness.
+
+For new use require the latest locally authorized, live, undisputed working generation. Select the content public key for verification and the Archive public key for encryption, both from the last Create or Rotate. Signing or opening also requires the appropriate **local private key**. Historical verification uses the exact authorized epoch in the [signed record](messages.md#signed-content). A `ksig1…` identifies one signer only. Neither a site observation nor an imported full ID grants personal trust, an MLS leaf or a one-time invitation.
+
+The [old EdX25519 format](https://keys.pub/docs/specs/keys.html) contained Ed25519 public material convertible to X25519. The selected [ML-DSA-44](https://www.rfc-editor.org/rfc/rfc9881.html#section-4) and [X-Wing](https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html#section-4) formats define independent public keys of 1,312 and 1,216 bytes. There is no corresponding public conversion in this suite. Publishing a private generation seed would give recipients the private keys. Keep roles independent. Binding both keys to an owner also allows rotation without changing I.
+
+### Comparing checkpoints
+
 **First contact.** Compare the profile, complete ID, sequence and full head with the owner's current trusted display in person or over an independently authenticated channel. For version 1 display the sequence in decimal and the head in 64 unpadded [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5) characters. A comparison of the file with itself proves nothing. The same ID may identify an older working generation. Require a live history for new use. A retirement is historical only. Confirm explicitly, then save the exact key, authenticated history and checkpoint. Labels are local and confer no authority.
 
 | Incoming history for a saved contact | Local decision |
@@ -84,14 +120,15 @@ The header is 1,361 bytes. Require 1–1,024 records, at most 5,176,177 bytes in
 | Invalid or unrelated | Reject. Do not let arbitrary input disable the contact or replace the pin. |
 | Identical authenticated prefixes | No change, even if signature bytes differ. |
 | Strict prefix of the saved history | Stale. Preserve the saved state. |
-| Verified extension ending in rotation | Record the new head and block superseded keys immediately. Compare the latest checkpoint with the owner before using the replacement. A newer extension invalidates pending confirmation. |
+| Verified extension containing only Claim or RevokeClaim | Advance the observed head and apply the claim decisions. Preserve the prior personal or group approval of the unchanged working epoch. Never grant missing approval or clear a pending rotation. |
+| Verified extension containing any rotation, even followed by claims | Record the new head and block superseded keys immediately. Compare the latest checkpoint with the owner before using the replacement. |
 | Verified extension ending in retirement | Keep a permanent retirement record and stop new use, even if an intermediate rotation was never confirmed. |
 | Different valid prefixes at the same position under the pinned owner | Preserve both histories and freeze the identity. A longer branch cannot resolve a conflict. |
 
-Show **last verified locally** with the sequence and head. A peer may withhold a later rotation, retirement or conflicting branch indefinitely. Ask the owner to compare again when freshness matters. Do not send automatic lookups or announce a global verification state.
+Retirement takes precedence over rotation on a valid extension. A conflict takes precedence over either. Track the latest verified history, last personally compared checkpoint and its approved working epoch separately. Every extension invalidates a pending comparison against an earlier head. Show the sequence and head of **each** observation with its source. An advanced history is never a new personal comparison. A peer may withhold a later rotation, revocation, retirement or conflicting branch indefinitely. Ask the owner to compare again when freshness matters. Do not send automatic lookups or announce a global verification state.
 
 ## 5. Version lifecycle
 
-Version `01` identifies this entire unpublished profile. Reject unsupported record versions and domains without probing alternate formats. After publication a change to cryptographic inputs, encodings or acceptance rules requires a new reviewed profile. [Migration](transitions.md) uses independent contact comparison. Never rewrite history or automatically repin a contact.
+Version `01` identifies this entire draft profile, including both claim operations. It is still under design. Earlier draft readers reject the new operations. After the profile is frozen for release a change to cryptographic inputs, encodings or acceptance rules requires a new reviewed profile. Reject unsupported record versions and domains without probing alternate formats. [Migration](transitions.md) uses independent contact comparison. Never rewrite history or automatically repin a contact.
 
 See the [examples and rejection tests](conformance/README.md).

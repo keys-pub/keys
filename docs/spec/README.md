@@ -1,13 +1,14 @@
 # Keys Protocol 1
 
-Alice wants to send Bob a file. They exchange signed contacts and compare the IDs and history heads on their devices. Alice can then encrypt an archive for Bob, sign a document or invite him to a chat. No account, online registration or hosted infrastructure is required.
+Alice wants to send Bob a file. They exchange signed contacts and compare the IDs and history heads on their devices. Alice can then encrypt an archive for Bob, sign a document or invite him to a chat. If Alice wants to associate a GitHub account with her identity, she can also post a signed claim. Contact exchange, messaging and revocation work without a Keys account or hosted infrastructure.
 
-**Design decision.** Start a new protocol family with one owner key per identity, direct verification and peer delivery. The owner signs each change once. Users control which profiles to trust locally. There is no periodic check-in. The protocol has no compatibility reader, imported trust or fallback suite. This is an unpublished design with test examples. It changes no deployed app or wire format.
+**Design decision.** Start a new protocol family with one owner key per identity, direct verification and peer delivery. The owner signs each change once. Users control which profiles to trust locally. There is no periodic check-in. The protocol has no compatibility reader, imported trust or fallback suite. This is a draft with test examples. It changes no deployed app or wire format.
 
 | Decision | Benefit | Limit |
 | --- | --- | --- |
 | [One owner](history.md#1-identity-and-authority) | Rotate working keys without changing the ID. Keep the owner secret offline if desired. | Anyone with that secret can sign changes. Suspected compromise requires a new identity. |
-| [Contact files](history.md#4-contact-exchange) | Verify and compare complete histories offline. Names stay local. | No global search or assurance that a newer update was delivered. |
+| [One ID for signing and encryption](history.md#one-id-for-both-roles) | Paste the self-contained ID or import a contact file to recover both public keys offline. | The short ID alone needs a saved contact. No global lookup or assurance of freshness. |
+| [Public claims](claims.md) | Sign a link to GitHub, GitLab or an HTTPS host. Revoke it through the same history, even after losing site access. | The site's response is evidence at check time. Public links expose the association and never grant personal trust. |
 | [Independent migration](transitions.md) | A new pin can be verified without using the old algorithm. | Every contact has to compare again. A disconnected user can miss a warning indefinitely. |
 | [MLS for conversations](groups.md) | One protocol for two people and larger groups, with one encrypted message per send. | Peers can see different rosters until they reconnect. Repairs require an independent verified channel. |
 | [Send a file](messages.md#mls-attachments) | Give the current roster the file key inside MLS and transfer one encrypted blob. | The recipient needs the message and the blob before expiry. |
@@ -16,8 +17,9 @@ Alice wants to send Bob a file. They exchange signed contacts and compare the ID
 ## How trust changes
 
 1. **First contact.** The app verifies the bundle. Compare the complete profile, ID, sequence and head against the owner's trusted display. A signature alone cannot bind a local label to a person.
-2. **Working key change.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A verified retirement closes that identity.
-3. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
+2. **Optional claim.** Check the signed link and the public post separately. A claim or withdrawal advances the history without replacing the working keys. It never confirms an owner or an unreviewed rotation.
+3. **Working key change.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A verified retirement closes that identity.
+4. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
 
 ## Conversations
 
@@ -42,9 +44,12 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 | Owner or content signing public key | 1,312 bytes |
 | Raw signature | 2,420 bytes |
 | Identity or signer ID | 48 bytes, 88 Bech32m characters |
+| Archive public key | 1,216 bytes |
 | Create or Rotate event | 5,054 bytes |
+| Claim or RevokeClaim event | 2,574 bytes |
 | Retire event | 2,526 bytes |
 | Contact file after creation | 6,417 bytes |
+| Self-contained identity ID after creation | 8,581 characters |
 | Standalone signature record | 3,982 bytes |
 | Keys credential inside MLS | 2,613 bytes |
 | Attachment descriptor | 130 bytes |
@@ -57,6 +62,10 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 3. Each [sigchain](https://keys.pub/docs/specs/sigchain.html) starts at 1, omits the first predecessor and links subsequent statements with SHA-256 of the previous signed serialization. [The Go code](../../sigchain.go) checks the key, order and link and tracks revocations by sequence. The [directory](https://keys.pub/docs/webapi/sigchain.html) stores JSON by key and sequence.
 4. [The serializer](../../statement.go) signs ordered, compact JSON with an empty `.sig` value. It then inserts a padded Base64 signature. The [published verification recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) removes 88 bytes at `[9:97]`. The Go reader extracts those bytes, **decodes JSON to find the signer**, checks the extracted signature against the field, then reserializes, compares and verifies. The comparison protects the exact serialization. The body decoder still runs before authentication.
 
+**One ID, two independent keys.** ML-DSA-44 and X-Wing have no specified public conversion. The [owner fingerprint and the working epoch](history.md#what-a-fingerprint-identifies) identify different things. One identifies the owner. The other fingerprints the owner-signed installation of a specific working pair. The full form carries the signed keys. The stable 48-byte digest identifies the owner across rotations. Publishing a common private seed would expose the secrets. A central lookup service would add availability and trust requirements.
+
+**One signature per claim.** A [salted commitment](claims.md#signed-commitment) binds the account and exact post to a single signed event. Each post discloses just its own opening. The same contact reader checks it offline. A recipient can apply a signed withdrawal without knowing the account name or contacting any site.
+
 **Authentication order.** Keys records start with a fixed-width ID and version. Check the original signed bytes before decoding the body. A supplied public key is a candidate until it matches a pin or is independently verified. MLS uses its own bounded decoder and authenticates events before releasing content.
 
 **Freshness.** The signed history detects changes to the verified prefix, gaps and conflicts a recipient actually sees. It supplies no proof of the latest state. For a sensitive exchange compare directly again. There is no automatic recovery from a stolen owner key or automatic distribution of revocations.
@@ -65,4 +74,4 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 
 ## Release gates
 
-Require [migration rehearsals](transitions.md#required-rehearsal-before-release), independent security review, a second history implementation, two interoperable MLS providers, provider validation, fuzzing, key custody and restore drills, peer partition tests and a reviewed erasure design. Test the [application's commit rule](groups.md#choosing-one-successor) and [same-group recovery](reconnect.md) independently of the cryptographic provider. Track NIST errata and draft changes before publication. The [cross-language fixtures](conformance/README.md) alone cannot validate the composition or establish production readiness.
+Require [migration rehearsals](transitions.md#required-rehearsal-before-release), independent security review, a second history implementation, two interoperable MLS providers, provider validation, fuzzing, key custody and restore drills, peer partition tests and a reviewed erasure design. Test the [application's commit rule](groups.md#choosing-one-successor) and [same-group recovery](reconnect.md) independently of the cryptographic provider. Test public adapters against approved disposable accounts, including visibility changes, redirects, truncation, rate limits and account reassignment. Track NIST errata and draft changes before release. The [cross-language fixtures](conformance/README.md) alone cannot validate the composition or establish production readiness.

@@ -15,7 +15,7 @@ Use a Swift toolchain with the macOS 26 SDK or later. Put [OpenSSL 3.5 or later]
 ```sh
 cd docs/spec/conformance
 tmp=$(mktemp -d)
-cp Cargo.toml Cargo.lock vectors.rs history.rs chat.rs ordering.rs reconnect.rs transition.rs "$tmp/"
+cp Cargo.toml Cargo.lock vectors.rs history.rs claims.rs chat.rs ordering.rs reconnect.rs transition.rs "$tmp/"
 swift fixtures.swift > "$tmp/vectors.json" &&
   cargo test --locked --manifest-path "$tmp/Cargo.toml"
 ```
@@ -36,6 +36,9 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | 33 | Alice's ML-DSA-44 leaf signing seed |
 | 34, 35 | Carol's owner and the group invitation message ID |
 | 36, 37, 38 | Repeated bytes for the 48-byte example transcript hash, 32-byte exchange ID and 32-byte probe message ID |
+| 40, 41, 42 | Separate claim example owner, first content signer and first Archive recipient |
+| 43, 44 | Claim example working pair after rotation |
+| 45–48 | Test salts for GitHub, GitLab, HTTPS and a new GitHub claim |
 
 ### Single-owner contact
 
@@ -53,6 +56,25 @@ The [history reader](history.rs) verifies Alice's [complete bundle](../history.m
 | Retire | 2,526 | 14,001 | `ZmMEuWc8en51-Qk88uYremqodO2aCY4Tl2YFxzuBT-Kq_i4CLwyLe3PkZQJMe8ET` |
 
 The two shorter files are valid earlier exports with the same owner ID. The complete file permanently retires the identity. Tests reject malformed framing, a changed owner, wrong predecessor, invalid order, key reuse, unauthorized roles and events after retirement. A deliberately failing callback checks that an unauthenticated body never reaches the decoder. Re-signing the same prefix preserves its head. A valid conflicting branch still conflicts when longer.
+
+### Self-contained IDs and public claims
+
+The [claim checks](claims.rs) reconstruct the two public keys from a pasted [full ID](../history.md#one-id-for-both-roles). For Alice's first export the text is 8,581 characters. Only the 88-character prefix stays constant through changes. The first working key checks the original document signature. The rotated key does not.
+
+`claims.contact` is a separate 26,881-byte Swift example. Take the first N bytes to reproduce a particular export. For a [site post](../claims.md#public-post) use the numbered `claims.openings` element, decoded from the JSON container and re-encoded as unpadded Base64url. All resources and users here are fictitious test inputs. Do not post them.
+
+| Event | N | Opening index | Result |
+| --- | ---: | ---: | --- |
+| 1. Create | 6,417 | — | First public keys |
+| 2. Claim | 8,993 | 0 | GitHub `alice`, user 9007199254740993, Gist ID `ab` repeated 16 times |
+| 3. Claim | 11,569 | 1 | GitLab `alice.dev`, user 42, personal snippet 7 |
+| 4. Claim | 14,145 | 2 | `example.org` at the fixed HTTPS path |
+| 5. Rotate | 19,201 | — | Same claims, new working keys pending review |
+| 6. RevokeClaim | 21,777 | 0 | The post from event 2 cannot revive the withdrawn link |
+| 7. Claim | 24,353 | 3 | Same GitHub account and post with a new salt and commitment |
+| 8. Retire | 26,881 | — | No live claims or working keys |
+
+The event 2 commitment in unpadded Base64url is `RwKvTbqDj5yASupZr8KMESoul2I__ZHMaYhtewWxu_Mnoi2vv7y4r7m-Ce3eAydg`. The full ID is 12,016 characters and its site line is 12,141 bytes without a newline. Rust checks the framing, signatures, commitment, subject, account number, visibility, location, changed metadata, stale copies, withdrawal, reissue and capacity for future withdrawals. The API responses are synthetic. The checks exercise decoded fields only and make no network calls.
 
 ### Files and chat
 
@@ -100,6 +122,7 @@ These checks assume a trusted common checkpoint, working credentials and verifie
 | Area | Required behavior |
 | --- | --- |
 | [Identity](../history.md) | Verify the full history with an independent implementation. Reject noncanonical provider inputs. Exercise longest bundles, owner loss, cloned or stale writers, interrupted rotation and withheld retirement. |
+| [Public claims](../claims.md) | Use disposable resources with permission. Check anonymous access, account reassignment, missing posts, stale caches, JSON limits and duplicate fields, TLS errors, address filtering, redirects, timeouts, concurrent edits, site loss and offline withdrawal. Verify restoration preserves withdrawals and pending rotations. |
 | [Migration](../transitions.md#required-rehearsal-before-release) | Rehearse real independent profiles, an unavailable old provider, offline replacement, trusted software installation and stale backup refusal. |
 | Signing providers | Validate the required generator strength, hedged signing and failure on unavailable entropy. Test seeds and deterministic Rust signatures cover encoding and verification only. |
 | [Files](../messages.md) | Check up to 32 recipients, multi-chunk files, signed length boundaries, duplicate slots, wrong audience, missing blobs, expiry, interruption and key deletion. |

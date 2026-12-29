@@ -24,7 +24,7 @@ Keys uses the same pure ML-DSA-44 signature algorithm and SHA-384 hash as this s
 
 ### Device credentials
 
-Use [MLS basic credentials](https://www.rfc-editor.org/rfc/rfc9420.html#section-5.3) with exactly the following 2,613 bytes as the opaque identity. K, I, D and H follow the [Keys encoding](history.md#1-identity-and-authority). The working epoch is a Keys history hash. The MLS epoch is a separate group counter.
+Use [MLS basic credentials](https://www.rfc-editor.org/rfc/rfc9420.html#section-5.3) with exactly the following 2,613 bytes as the opaque identity. K, I, D and H follow the [Keys encoding](history.md#1-identity-and-authority). The working epoch is the head of the Create or Rotate that installed the signer. The MLS epoch is a separate group counter.
 
 ```
 P = K[48] || 01 || I[48] || workingEpoch[48] || H(leafSignaturePublicKey)[48]
@@ -33,7 +33,7 @@ credential = P || ML-DSA-44.Sign(contentSecret, D("mls-leaf") || P)
 
 Resolve the candidate signer from a verified bundle, using the full key ID and exact key bytes. Check the length, K, version and signature before reading the rest of P. Require the expected I, its latest locally accepted working epoch and the full hash of the raw 1,312-byte leaf signature key. Reject reuse of any owner or content key as a leaf. Validate the MLS credential, leaf, capabilities, lifetime, suite and signatures. Reject duplicate identities and duplicate leaf keys. Generate separate leaf signing, leaf encryption and init secrets. Never reuse Archive keys.
 
-For a direct chat require independent comparison of both identities. For a group, check the signed history for every leaf. A participant without a personally verified pin can be reviewed by full ID for this group alone. Bind this approval to the group ID and the full contact checkpoint. Retain the history for rollback and conflict checks. Mark the name as unverified and require approval of the roster before sending. Never let group review override a saved contact, clear a pending rotation or authorize a direct chat or Archive recipient. A changed checkpoint invalidates the approval. Missing or conflicting evidence blocks new sends. No peer can prove the absence of an unseen key change.
+For a direct chat require independent comparison of both identities. For a group, check the signed history for every leaf. A participant without a personally verified pin can be reviewed by full ID for this group alone. Review the full checkpoint. Bind continuing approval to the group ID, profile, full I, exact owner public key and working epoch. Retain the history for rollback and conflict checks. Mark the name as unverified and require approval of the roster before sending. Never let group review override a saved contact, clear a pending rotation or authorize a direct chat or Archive recipient. Rotation, retirement or a conflict invalidates the approval. A [claim or withdrawal](claims.md) alone preserves an existing approval. It cannot supply a missing approval, replace a KeyPackage or change the roster. Missing or conflicting evidence blocks new sends. No peer can prove the absence of an unseen key change.
 
 MLS framing and tree processing require a bounded protocol decoder. Use an established provider for all TreeKEM, transcript, proposal, path, signature, key schedule and confirmation checks. Isolate speculative decoding from committed state. Never interpret application bytes, act on proposed changes or display a sender until all relevant authentication and policy checks pass.
 

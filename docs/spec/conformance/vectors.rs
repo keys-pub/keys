@@ -16,6 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha384};
 
 mod chat;
+mod claims;
 mod history;
 mod ordering;
 mod transition;
