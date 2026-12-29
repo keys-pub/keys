@@ -1,88 +1,82 @@
 # Keys.pub Protocol 2
 
-**Draft.** Keys.pub Protocol 2 starts with wire profile `01`. The protocol number names this design. The profile byte selects its encoding and algorithms. The [original protocol](https://keys.pub/v1/) has a different format.
+**Design draft · December 2026.** Alice generates one signing key. She signs one entry, called Create. That starts a *sigchain*, an ordered record of what her key authorizes. She can stop there and sign a document. Bob needs just her public contact, the original document and its signature. He can check all three offline, without creating an identity.
 
-Alice creates [one key and one sigchain](history.md#start-with-one-key). She signs a file and posts a claim on GitHub. Bob can verify the signature and the signed claim offline with her contact file. He can check the public post directly. He needs no key of his own for verification.
+When Alice gets a phone, she keeps her ID. She signs an authorization for a key generated on that phone. When she loses her Mac, she can withdraw just the Mac's grant, provided she kept the owner safe and the writer state current elsewhere. Her phone can help remove the Mac from each conversation. No site login, directory, scheduled network check, shared witness or selected online administrator is needed to withdraw a device.
 
-Alice and Bob can [start a private chat and add Carol](groups.md#from-one-key-to-a-group) using those same one-key identities. Each authorizes a separate MLS leaf. Messages, files and membership changes stay out of the public sigchain. No keys.pub account, coordinator or shared server is required.
+The two events have different effects. **An owner withdrawal stops relying on a key. An MLS membership change stops encrypting to it in that conversation.** One public history per owner and one private MLS state per device per conversation keep those decisions distinct.
 
-For offline owner custody or a portable Archive, Alice can [add working keys](history.md#add-working-keys) in one signed event. Her ID and earlier claims stay the same. Bob compares the new checkpoint before using the new keys.
+## Read in order
 
-**Design decision.** Start a new protocol family with one owner key per identity, direct verification and peer delivery. The owner signs each change once. Users control which profiles to trust locally. There is no periodic check-in. The protocol has no compatibility reader, imported trust or fallback suite. This is a draft with test examples. It changes no deployed app or wire format.
-
-| Decision | Benefit | Limit |
+| Step | What becomes possible | What the user must add |
 | --- | --- | --- |
-| [One key and one history](history.md#start-with-one-key) | Sign, manage claims and authorize fresh chat keys. Add or rotate working keys without changing the ID. | Signing directly unlocks the owner. Suspected owner compromise requires a new identity. |
-| [One ID for signing and encryption](history.md#one-id-for-both-roles) | Paste the self-contained ID or import a contact file to recover the public keys installed so far offline. | The short ID alone needs a saved contact. No global lookup or assurance of freshness. |
-| [Public claims](claims.md) | Sign a link to GitHub, GitLab or an HTTPS host. Revoke it through the same history, even after losing site access. | The site's response is evidence at check time. Public links expose the association and never grant personal trust. |
-| [Independent migration](transitions.md) | A new pin can be verified without using the old algorithm. | Every contact has to compare again. A disconnected user can miss a warning indefinitely. |
-| [MLS for conversations](groups.md) | One protocol for two people and larger groups, with one encrypted message per send. | Peers can see different rosters until they reconnect. Repairs require an independent verified channel. |
-| [Send a file](messages.md#mls-attachments) | Give the current roster the file key inside MLS and transfer one encrypted blob. | The recipient needs the message and the blob before expiry. |
-| [Export an archive](messages.md#archive-envelope) | A portable encrypted file reopens with the original Archive secret, independent of chat state. | Deliberately lacks forward secrecy. |
+| 1. [One key and one sigchain](history.md) | Give someone an offline contact and compare an 88-character ID and current history. | One signing key and a current owner journal. |
+| 2. [Sign one file](messages.md#signed-content) | Verify exact bytes and signer authority. | Nothing else. Signing a file does not append an event. |
+| 3. [Prove an account](claims.md) | Publish and revoke a signed GitHub, GitLab or HTTPS claim. | A public resource for the initial post. Withdrawal works without it. |
+| 4. [Introduce a contact](introductions.md) | Exchange a private, scoped statement about a key someone checked. | Consent and a local decision about the introducer. No inherited trust. |
+| 5. [Enroll and lose a device](devices.md) | Grant separate document and chat rights, then withdraw one device. | A fresh signer on each device. Protect owner control independently before relying on recovery. |
+| 6. [Send or keep a file](messages.md) | Deliver a file through a chat, or export a portable Archive. | An accepted conversation for sending. Separate, explicitly selected decryption grants for Archive. |
+| 7. [Two people, three devices](groups.md) | Message offline contacts, admit devices and expand to a group. | A fresh MLS leaf for each admitted device. A single-use package before an offline start. |
+| 8. [Reconnect after a split](reconnect.md) | Check branches, preserve withdrawals and restore stranded endpoints. | Sufficient verified evidence, a live continuing branch and an independent private route. |
+| 9. [Replace cryptography](transitions.md) | Block a dependency locally or change one purpose independently. | Reviewed software and independent verification wherever trust was lost. |
+| 10. [Build for macOS](macos.md) | Implement workflows in a new Rust core and native Swift frontend. | Tested storage, provider, recovery and user-interface contracts. |
 
-## How trust changes
+These chapters specify one design. Layouts, state transitions, limits and rejection rules are requirements for an implementation of this draft. Explanations and examples convey intent. The [executable checks](conformance/README.md) exercise selected requirements. There is no claim of a production implementation, security proof or completed MLS interoperability.
 
-1. **First contact.** The app verifies the bundle. Compare the complete profile, ID, sequence and head against the owner's trusted display. A signature alone cannot bind a local label to a person.
-2. **Optional claim.** Check the signed link and the public post separately. A claim or withdrawal advances the history without replacing the working keys. It never confirms an owner or an unreviewed rotation.
-3. **Add or change working keys.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A [planned rotation on the same trusted device](groups.md#rotating-on-the-same-device) can keep chats in place by changing the MLS credential. A new or suspect device requires a fresh join. A verified retirement closes that identity.
-4. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
+## The lost laptop test
 
-## Conversations
+Alice and Bob each start with a key. Each enrolls a device for chat. Alice adds her phone to their direct conversation. It remains private to two people. Both may later approve adding Carol or start a separate group and leave the original conversation untouched.
 
-Follow the [three-person walkthrough](groups.md#from-one-key-to-a-group) and [check its example bytes](conformance/README.md#from-three-keys-to-a-group). The sigchain answers who can authorize a device. MLS answers who belongs to this conversation and which keys protect the next message. The two kinds of change advance independently.
+Suppose Alice has the same two devices in both an existing direct chat and a group. Her Mac disappears while Bob is offline.
 
-A direct chat is an MLS group with two peers and stricter membership rules. [Adding a third person](groups.md#expanding-a-direct-chat) requires consent from both original participants through a normal MLS proposal and Commit. They are separate actions by distinct people. The newcomer gets no earlier conversation or file keys. [Starting a separate group](groups.md#starting-a-separate-group) uses fresh invitations and preserves the private threads. Using [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) as well would require a second chat implementation and a protocol switch during expansion.
+1. Alice uses her separately held owner and current writer record to sign one withdrawal. It closes the Mac's grant and its linked Archive keys. Her phone, separately held recovery key and personal ID survive.
+2. On learning of the event, each sender stops new use of the Mac and pauses affected sends. A surviving eligible endpoint can commit its removal in each group, including the direct group. Until informed, Bob may still send under the earlier roster.
+3. The replacement generates its own fresh secrets. A new grant and each conversation's approval are separate steps. The replacement receives future traffic only. Reading stored history and reopening saved files require their own surviving material.
 
-**Changing membership.** Any current administrator can act without waiting for a scheduled turn or a timer. On reconnection, compare [concurrent changes](groups.md#concurrent-group-changes), carry forward removals and [repair the existing group](reconnect.md) with fresh keys for stranded members. The group ID and local conversation stay intact. Members added only on a discarded history need fresh approval. Recovery can wait for evidence or a trusted administrator. No protocol can recall data delivered during the split.
+Losing the owner is different. If the owner secret could have been copied or two authenticated histories conflict, freeze the disputed identity. Re-establish a new identity independently. No signature by the disputed key can determine who should control it.
 
-Peers exchange one-time KeyPackages directly. An unused package enables a first message to be prepared for an offline contact. Each participant stores outgoing ciphertext locally and can hand it off later. Delivery requires a path to the recipient. See [peer exchange](groups.md#ordering-and-offline-delivery) and the [native Swift app with Rust core](macos.md).
+## What the ID means
 
-## Basis for the defaults
+The short ID fingerprints the exact owner public key and identity format. A full contact adds the key and signed history. One ID supports different purposes without pretending that it contains several independent public keys. Verify each grant by its exact issuing event. The current head advances on every event. An unrelated claim cannot rotate a signer or approve a device.
 
-[MLS suite `0x0020`](groups.md#cryptographic-profile) and Protocol 2 share ML-DSA-44, SHA-384 and the same [HPKE suite](messages.md#suite) for MLS and Archive. The hybrid X-Wing KEM combines [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) with X25519. HPKE uses HKDF-SHA384 and ChaCha20-Poly1305. Use separate keys and contexts for every role. Preserve the standard internal SHAKE and SHA-3 operations of the underlying primitives. The selected hybrid suites remain drafts.
+A verified history is the longest unambiguous prefix that a particular reader has observed. It cannot prove freshness, uniqueness of a human being, exclusive possession or that all devices have heard the news. A service can withhold evidence. Keep authority, direct comparison, introduced attribution, site observation and membership separate. Never silently import trust.
 
-**Signature tradeoff.** [FIPS 204 §§3.6.1 and 4](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) places ML-DSA-44 in category 2 and ML-DSA-65 in category 3 when generation meets the strength requirements. The design accepts the smaller margin in exchange for one parameter set and smaller keys and signatures. Require a generator providing at least 192 bits of security strength for ML-DSA-44 key generation.
+## Cryptographic choices
 
-**Hash tradeoff.** Use all 48 bytes of SHA-384, including for [identity and signing key IDs](history.md#1-identity-and-authority). [NIST lists](https://csrc.nist.gov/projects/hash-functions) 192 bits of collision resistance for SHA-384. It adds 16 bytes per digest compared with SHA-256. It does not increase the signature category. The Bech32m checksum helps with copying errors. Always pin the full public key alongside the ID.
+The family is called **Keys.pub Protocol 2**. The four [typed format selectors](transitions.md#format-registry) begin at `02` independently. No compatibility mode, imported authority or migration from earlier draft bytes. Never auto-select a suite offered by a peer.
+
+| Purpose | Pinned design | Main tradeoff |
+| --- | --- | --- |
+| I2 identity and durable signing, S2 documents | Pure [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final) with full SHA-384 commitments | Supports a [hardware signing path](devices.md#hardware-and-passkeys). Costs 640 extra public-key bytes and 889 extra signature bytes over ML-DSA-44. |
+| C2 chat | MLS 1.0, [proposed suite 0x0020](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#section-2.9) | One direct and group protocol. Its leaf signatures remain ML-DSA-44, requiring two parameter sets. |
+| A2 Archive and C2 MLS HPKE | [X-Wing](messages.md#suite) combining ML-KEM-768 and X25519, HKDF-SHA384, ChaCha20-Poly1305 | Reuse providers with fresh role-specific keys. Durable recipient keys deliberately lack forward secrecy. |
+| Application identifiers, history and commitments | All 48 bytes of SHA-384 | Larger IDs. A shared hash creates a shared migration dependency. |
+
+[ML-KEM](https://csrc.nist.gov/pubs/fips/203/final) and ML-DSA are standards. The selected hybrid HPKE and post-quantum MLS integrations remain drafts. A2 and C2 share primitive implementations, never secrets. Standard internal hash functions stay intact. This design makes no prediction about the pace of AI or the safety of any primitive forever. A C2-only change need not alter owner pins. Loss of confidence in SHA-384 can affect all four formats and require fresh independent verification.
 
 ### Encoded sizes
 
-| Object | Profile `01` |
+| Object | Bytes |
 | --- | ---: |
-| Owner or content signing public key | 1,312 bytes |
-| Raw signature | 2,420 bytes |
-| Identity or signer ID | 48 bytes, 88 Bech32m characters |
-| Archive public key | 1,216 bytes |
-| One-key Create event | 2,526 bytes |
-| Create with pair, Install or rotate (`02`), or RotateInPlace | 5,054 bytes |
-| Claim or RevokeClaim event | 2,574 bytes |
-| Retire event | 2,526 bytes |
-| Contact file at creation | 3,889 bytes with one key or 6,417 with the pair installed |
-| Self-contained identity ID at creation | 5,211 or 8,581 characters respectively |
-| Standalone signature record | 3,982 bytes |
-| Protocol 2 credential inside MLS | 2,613 bytes |
-| Attachment descriptor | 130 bytes |
-| Each Archive recipient slot | 1,168 bytes |
+| Owner or device public key / signature | 1,952 / 3,309 |
+| MLS leaf signing public key / signature | 1,312 / 2,420 |
+| Identity or signer ID | 48 (88 Bech32m characters) |
+| Create or Retire | 3,415 |
+| First binary contact | 5,418 (7,249 characters in full text form) |
+| Device proof / GrantDevice | 3,495 / 5,368 |
+| Claim, Introduce or a single withdrawal | 3,463 |
+| A2 GrantArchive / HPKE recipient slot | 4,680 / 1,168 |
+| S2 signature record / C2 credential identity | 5,512 / 3,503 |
+| C2 attachment descriptor | 130 |
 
-## What changes from the original protocol?
+## Why these choices
 
-The [Keys.pub Protocol 1 paper](https://keys.pub/v1/) follows a public proof through publication and withdrawal. The main differences for a verifier are below.
+- [Keys.pub Protocol 1](https://keys.pub/v1/) made a public-key identifier and one sigchain useful immediately. Its [signature recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) relies on a fixed JSON text position. I2 starts with a key ID and explicit version, authenticates the received bytes and only then interprets the event. Its independent post-quantum signing and encryption keys have no equivalent public conversion.
+- [Keybase](https://book.keybase.io/docs/teams/puk) illustrates device-level revocation. Here a single owner writer orders grants without a service. It has to be available for authority changes. A device may not appoint its own replacement.
+- [OpenPGP](https://www.rfc-editor.org/rfc/rfc9580.html#section-5.2.3.21) separates certification from trusting someone to introduce others. Start with one-hop scoped decisions. Do not publish everyone's social graph.
+- [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) would add a second messaging state machine and require a boundary when expanding a conversation. MLS already gives each device a leaf, can start asynchronously and covers both group sizes. The application still has to solve delivery, authority and partitions.
+- One integrated cryptographic profile would simplify dispatch. It would also force a new identity for an unrelated file change. Typed versions and an explicit allowlist limit this cost without negotiating unreviewed combinations.
 
-1. [The Protocol 1 key format](https://keys.pub/docs/specs/keys.html) uses a Bech32 identifier containing the public key. `kex` identifies Ed25519 signing material also convertible for X25519 encryption. `kbx` is encryption-only. A verifier with a `kex` ID already has the verification key.
-2. A [user proof](https://keys.pub/docs/specs/user.html) signs the key, name and service for posting elsewhere. A second signature on the chain binds those details to a sequence number and URL. The client [checks the posted message](../../user/user.go) against the claim. A missing post removes evidence of control. Revocation changes the chain itself.
-3. Each [sigchain](https://keys.pub/docs/specs/sigchain.html) starts at 1, omits the first predecessor and links subsequent statements with SHA-256 of the previous signed serialization. [The Go code](../../sigchain.go) checks the key, order and link and tracks revocations by sequence. The [directory](https://keys.pub/docs/webapi/sigchain.html) stores JSON by key and sequence.
-4. [The serializer](../../statement.go) signs ordered, compact JSON with an empty `.sig` value. It then inserts a padded Base64 signature. The [published verification recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) removes 88 bytes at `[9:97]`. The Go reader extracts those bytes, **decodes JSON to find the signer**, checks the extracted signature against the field, then reserializes, compares and verifies. The comparison protects the exact serialization. The body decoder still runs before authentication.
+## Before release
 
-**One ID as capabilities grow.** ML-DSA-44 and X-Wing have no specified public conversion. The [owner fingerprint and the working epoch](history.md#what-a-fingerprint-identifies) identify different things. One identifies the owner. The other identifies the signed event that authorized the current signer. A user who wants the owner offline from the outset can create the identity with a working pair. The full form carries the signed keys. The stable 48-byte digest identifies the owner across rotations. Publishing a common private seed would expose the secrets. A central lookup service would add availability and trust requirements.
-
-**One signature per claim.** A [salted commitment](claims.md#signed-commitment) binds the account and exact post to a single signed event. Each post discloses just its own opening. The same contact reader checks it offline. A recipient can apply a signed withdrawal without knowing the account name or contacting any site.
-
-**Authentication order.** Protocol 2 records start with a fixed-width ID and version. Check the original signed bytes before decoding the body. A supplied public key is a candidate until it matches a pin or is independently verified. MLS uses its own bounded decoder and authenticates events before releasing content.
-
-**Freshness.** The signed history detects changes to the verified prefix, gaps and conflicts a recipient actually sees. It supplies no proof of the latest state. For a sensitive exchange compare directly again. There is no automatic recovery from a stolen owner key or automatic distribution of revocations.
-
-**Forward secrecy.** MLS advances sender keys with each message. Recovery after temporary exposure depends on fresh key contributions and erasure. An unconsumed initial package, retained earlier MLS state or a pending attachment key can expose a transfer. The app cannot prevent recipients from keeping plaintext.
-
-## Release gates
-
-Require [migration rehearsals](transitions.md#required-rehearsal-before-release), independent security review, a second history implementation, two interoperable MLS providers, provider validation, fuzzing, key custody and restore drills, peer partition tests and a reviewed erasure design. Test the [application's commit rule](groups.md#choosing-one-successor) and [same-group recovery](reconnect.md) independently of the cryptographic provider. Test public adapters against approved disposable accounts, including visibility changes, redirects, truncation, rate limits and account reassignment. Track NIST errata and draft changes before release. The [cross-language fixtures](conformance/README.md) alone cannot validate the composition or establish production readiness.
+Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Keep unsupported workflows disabled.

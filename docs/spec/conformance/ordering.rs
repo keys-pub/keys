@@ -1,89 +1,130 @@
-//! Application policy over provider-authenticated candidates. No MLS keys or clock I/O.
-use super::{HashBytes as Id, HASH_LEN};
-
-fn valid_policy(admins: &[Id]) -> bool {
-    (1..=8).contains(&admins.len()) && admins.is_sorted_by(|a, b| a < b)
-}
-
-pub(super) fn can_administer(admins: &[Id], members: &[Id], author: Id) -> bool {
-    valid_policy(admins) && admins.contains(&author) && members.contains(&author)
-}
+//! C2 policy model over authenticated group inputs. Contents stand in for
+//! distinct provider-verified transitions. No network, clocks or MLS secrets.
+use super::{
+    chat::{valid_roster, Endpoint as E},
+    HashBytes as Id, HASH_LEN,
+};
+use std::collections::BTreeSet;
 
 #[path = "reconnect.rs"]
 mod reconnect;
 
-const ALICE: Id = [1; HASH_LEN];
-const BOB: Id = [2; HASH_LEN];
-const CAROL: Id = [3; HASH_LEN];
-const DAN: Id = [4; HASH_LEN];
-const ADMINS: [Id; 2] = [ALICE, BOB];
-const MEMBERS: [Id; 3] = [ALICE, BOB, CAROL];
+const fn e(person: u8, grant: u8) -> E {
+    E {
+        owner: [person; 48],
+        grant: [grant; 48],
+    }
+}
+const AM: E = e(1, 11);
+const AP: E = e(1, 12);
+const BOB: E = e(2, 13);
+const CAROL: E = e(3, 14);
+const C2ND: E = e(3, 15);
+const DAN: E = e(4, 16);
+const EVE: E = e(5, 17);
+const ADMINS: [Id; 2] = [AM.owner, BOB.owner];
+const MEMBERS: [E; 6] = [AM, AP, BOB, CAROL, C2ND, DAN];
+const BASE: Parent = Parent {
+    group: [5; 48],
+    epoch: 7,
+    transcript: [6; 48],
+};
+type Roster = BTreeSet<E>;
+fn initial() -> Roster {
+    MEMBERS.into_iter().collect()
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 struct Parent {
     group: Id,
     epoch: u64,
     transcript: Id,
 }
 
-const BASE: Parent = Parent {
-    group: [5; HASH_LEN],
-    epoch: 7,
-    transcript: [6; HASH_LEN],
-};
-
-// Examples use a single target per membership change. Targets never break ties.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Change {
-    Remove(Id),
-    Add(Id),
+    Evict(Id),
+    Prune(E),
+    Add(E),
     Refresh,
-    RotateInPlace(Id), // Successor credential checked separately. Path only.
-    Repair(Id),
+    Repair(E),
 }
 use Change::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Candidate {
     parent: Parent,
-    author: Id,
+    author: E,
     change: Change,
-    // Distinguishes authenticated content even when the intended effect is the same.
     content: Id,
 }
+const fn change(parent: Parent, author: E, change: Change, label: u8) -> Candidate {
+    Candidate {
+        parent,
+        author,
+        change,
+        content: [label; HASH_LEN],
+    }
+}
+const REMOVE: Candidate = change(BASE, AM, Evict(CAROL.owner), 7);
+const ADD: Candidate = change(BASE, BOB, Add(EVE), 8);
 
 impl Candidate {
-    // The caller also checks membership in the authenticated parent.
-    fn permitted(&self, admins: &[Id]) -> bool {
-        valid_policy(admins)
-            && match self.change {
-                RotateInPlace(id) => self.author == id,
-                _ => admins.contains(&self.author),
-            }
-    }
-
-    fn rank(&self) -> (u8, Id) {
+    fn rank(&self) -> (u8, E) {
         let priority = match self.change {
-            Remove(_) => 1,
-            Add(_) => 2,
-            Refresh | RotateInPlace(_) | Repair(_) => 3,
+            Evict(_) => 1,
+            Prune(_) => 2,
+            Add(_) => 3,
+            Refresh | Repair(_) => 4,
         };
         (priority, self.author)
     }
-}
 
-const REMOVE: Candidate = Candidate {
-    parent: BASE,
-    author: ALICE,
-    change: Remove(CAROL),
-    content: [7; HASH_LEN],
-};
-const ADD: Candidate = Candidate {
-    parent: BASE,
-    author: BOB,
-    change: Add(DAN),
-    content: [8; HASH_LEN],
-};
+    // An Evict stands for a whole owner. A Prune needs independent evidence.
+    // Admission, repair consent and crypto are checked before this policy layer.
+    fn apply(&self, roster: &Roster, admins: &[Id], revoked: &Roster) -> Option<Roster> {
+        if !(1..=8).contains(&admins.len())
+            || !admins.is_sorted_by(|a, b| a < b)
+            || !roster.contains(&self.author)
+            || revoked.contains(&self.author)
+        {
+            return None;
+        }
+        let admin = admins.contains(&self.author.owner);
+        let mut next = roster.clone();
+        match self.change {
+            Evict(i) if admin && i != self.author.owner => {
+                next.retain(|x| x.owner != i);
+                if next.len() == roster.len() {
+                    return None;
+                }
+            }
+            Prune(e) if revoked.contains(&e) && e != self.author && next.remove(&e) => {}
+            Add(e)
+                if (admin || self.author.owner == e.owner)
+                    && roster
+                        .iter()
+                        .any(|x| admins.contains(&x.owner) && !revoked.contains(x))
+                    && !revoked.contains(&e)
+                    && next.insert(e) => {}
+            Repair(e) if e != self.author && roster.contains(&e) && !revoked.contains(&e) => {}
+            Refresh => {}
+            _ => return None,
+        }
+        valid_roster(&next.iter().copied().collect::<Vec<_>>()).then_some(next)
+    }
+
+    fn matches_removes(&self, roster: &Roster, removed: &[E], verified: &Roster) -> bool {
+        if !matches!(self.change, Evict(_) | Prune(_)) {
+            return false;
+        }
+        let Some(next) = self.apply(roster, &ADMINS, verified) else {
+            return false;
+        };
+        let expected: Roster = roster.difference(&next).copied().collect();
+        expected.len() == removed.len() && expected == removed.iter().copied().collect()
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
@@ -92,57 +133,47 @@ enum Decision {
     Suspend,
     Removed,
     Install {
-        winner: Id,
+        winner: E,
         release_welcome: bool,
         unresolved_removal: bool,
     },
 }
 
-// One decision for one authenticated parent. Candidate generation and transport
-// cannot install anything.
-struct Round<'a> {
+struct Round {
     parent: Parent,
-    admins: &'a [Id],
-    members: &'a [Id],
-    local: Id,
+    roster: Roster,
+    revoked: Roster,
+    local: E,
     candidates: Vec<Candidate>,
     suspended: bool,
     closed: bool,
 }
-
-impl<'a> Round<'a> {
-    fn new(parent: Parent, admins: &'a [Id], members: &'a [Id], local: Id) -> Self {
+impl Round {
+    fn new(local: E) -> Self {
         Self {
-            parent,
-            admins,
-            members,
+            parent: BASE,
+            roster: initial(),
+            revoked: Roster::new(),
             local,
-            candidates: Vec::new(),
+            candidates: vec![],
             suspended: false,
             closed: false,
         }
     }
-
-    // Only after provider checks. A delayed ciphertext alone cannot prove a fork.
     fn observe(&mut self, item: Candidate) {
         if self.closed
             || self.suspended
             || self.parent != item.parent
-            || !self.members.contains(&item.author)
-            || !item.permitted(self.admins)
+            || item.apply(&self.roster, &ADMINS, &self.revoked).is_none()
         {
             return;
         }
-        if let Some(previous) = self.candidates.iter().find(|c| c.author == item.author) {
-            self.suspended = *previous != item;
-            return;
+        if let Some(prior) = self.candidates.iter().find(|c| c.author == item.author) {
+            self.suspended = *prior != item;
+        } else {
+            self.candidates.push(item);
         }
-        self.candidates.push(item);
     }
-
-    // Decide immediately once all evidence for this input batch is available.
-    // Install represents the single durable transaction. No retry releases a
-    // second Welcome. Real storage, erasure and verification are release gates.
     fn finish(&mut self, complete: bool) -> Decision {
         if self.suspended {
             return Decision::Suspend;
@@ -153,50 +184,55 @@ impl<'a> Round<'a> {
         if !complete || self.candidates.is_empty() {
             return Decision::Pending;
         }
-        let winner = *self.candidates.iter().min_by_key(|c| c.rank()).unwrap();
-        let unresolved_removal = self
+        // A withdrawal may have arrived during preparation.
+        if self
             .candidates
             .iter()
-            .any(|c| matches!(c.change, Remove(_)) && c.change != winner.change);
+            .any(|c| c.apply(&self.roster, &ADMINS, &self.revoked).is_none())
+        {
+            return Decision::Suspend;
+        }
+        let winner = *self.candidates.iter().min_by_key(|c| c.rank()).unwrap();
+        let next = winner.apply(&self.roster, &ADMINS, &self.revoked).unwrap();
+        let unresolved_removal = !self.revoked.is_disjoint(&next)
+            || self
+                .candidates
+                .iter()
+                .any(|c| matches!(c.change,Evict(i) if next.iter().any(|e|e.owner==i)));
         self.closed = true;
         self.candidates.clear();
-        if winner.change == Remove(self.local) {
+        if !next.contains(&self.local) || self.revoked.contains(&self.local) {
             return Decision::Removed;
         }
         Decision::Install {
             winner: winner.author,
             release_welcome: winner.author == self.local
-                && matches!(winner.change, Add(_) | Repair(_)),
+                && matches!(winner.change, Add(_) | Repair(_))
+                && !unresolved_removal,
             unresolved_removal,
         }
     }
 }
 
 #[test]
-fn any_current_admin_may_act_while_the_others_are_offline() {
-    let admins: [Id; 8] = std::array::from_fn(|i| [i as u8; HASH_LEN]);
+fn any_current_administrator_can_act_while_the_others_are_offline() {
+    let admins: [Id; 8] = std::array::from_fn(|i| [i as u8; 48]);
     for mask in 1u16..=255 {
-        let members: Vec<_> = admins
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(i, _)| mask & (1 << i) != 0)
-            .map(|(_, id)| id)
-            .rev()
+        let roster: Roster = (0..8)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| e(i, i))
             .collect();
-        for author in admins {
+        for i in 0..8 {
+            let author = e(i, i);
             assert_eq!(
-                can_administer(&admins, &members, author),
-                members.contains(&author)
+                change(BASE, author, Add(e(99, 99)), 7)
+                    .apply(&roster, &admins, &Roster::new())
+                    .is_some(),
+                roster.contains(&author)
             );
         }
     }
-    assert!(!can_administer(&[BOB, ALICE], &MEMBERS, BOB));
-    assert!(!can_administer(&[BOB, BOB], &MEMBERS, BOB));
-    assert!(!can_administer(&ADMINS, &MEMBERS, CAROL));
-
-    // Alice remains in the parent but supplies no input or receipt.
-    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, BOB);
+    let mut r = Round::new(BOB);
     r.observe(ADD);
     r.observe(ADD);
     assert_eq!(r.finish(false), Decision::Pending);
@@ -205,242 +241,179 @@ fn any_current_admin_may_act_while_the_others_are_offline() {
         Decision::Install {
             winner: BOB,
             release_welcome: true,
-            unresolved_removal: false,
+            unresolved_removal: false
         }
     );
     assert_eq!(r.finish(true), Decision::Closed);
-
-    // Same parent and epoch, but this time only Alice acts.
-    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    r.observe(REMOVE);
-    assert!(matches!(
-        r.finish(true),
-        Decision::Install { winner: ALICE, .. }
-    ));
-    // Only one eligible administrator in the actual parent, as during creation.
-    let mut initial = Round::new(Parent { epoch: 0, ..BASE }, &ADMINS, &[BOB], BOB);
-    initial.observe(Candidate {
-        parent: initial.parent,
-        ..ADD
-    });
-    assert!(matches!(
-        initial.finish(true),
-        Decision::Install {
-            release_welcome: true,
-            ..
-        }
-    ));
 }
 
 #[test]
-fn ordinary_member_can_only_commit_their_own_checked_rotation() {
-    let rotate = Candidate {
-        parent: BASE,
-        author: CAROL,
-        change: RotateInPlace(CAROL),
-        content: [17; HASH_LEN],
-    };
-    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, CAROL);
-    for forbidden in [
-        RotateInPlace(ALICE),
-        Refresh,
-        Add(DAN),
-        Remove(BOB),
-        Repair(BOB),
+fn a_person_removal_covers_all_siblings_in_one_change() {
+    assert!(REMOVE.matches_removes(&initial(), &[CAROL, C2ND], &Roster::new()));
+    for invalid in [
+        vec![CAROL],
+        vec![C2ND],
+        vec![CAROL, CAROL],
+        vec![CAROL, C2ND, BOB],
     ] {
-        r.observe(Candidate {
-            change: forbidden,
-            ..rotate
-        });
+        assert!(!REMOVE.matches_removes(&initial(), &invalid, &Roster::new()));
     }
-    r.observe(Candidate {
-        author: DAN,
-        change: RotateInPlace(DAN),
-        ..rotate
-    });
-    r.observe(Candidate {
-        author: ALICE,
-        ..rotate
-    }); // Administrator acting for Carol.
-    assert!(r.candidates.is_empty());
-    r.observe(rotate);
-    assert_eq!(
-        r.finish(true),
-        Decision::Install {
-            winner: CAROL,
-            release_welcome: false,
-            unresolved_removal: false,
-        }
-    );
-    for [a, b] in [[rotate, REMOVE], [REMOVE, rotate]] {
-        let mut round = Round::new(BASE, &ADMINS, &MEMBERS, CAROL);
-        round.observe(a);
-        round.observe(b);
-        assert_eq!(round.finish(true), Decision::Removed);
+    for local in [CAROL, C2ND] {
+        let mut r = Round::new(local);
+        r.observe(REMOVE);
+        assert_eq!(r.finish(true), Decision::Removed);
     }
 }
 
 #[test]
-fn one_local_submission_per_parent_survives_a_retry() {
-    // In-memory stand-in for the writer's persisted record on Bob's device.
-    let mut saved = None;
-    let mut reserve = |item: Candidate, exact_bytes: &'static [u8]| {
-        if item.parent != BASE || item.author != BOB || !can_administer(&ADMINS, &MEMBERS, BOB) {
-            return false;
-        }
-        *saved.get_or_insert((item, exact_bytes)) == (item, exact_bytes)
-    };
-    assert!(!reserve(REMOVE, b"someone else"));
-    assert!(reserve(ADD, b"original"));
-    assert!(reserve(ADD, b"original"));
-    assert!(!reserve(ADD, b"regenerated"));
-    assert!(!reserve(
-        Candidate {
-            change: Refresh,
-            ..ADD
-        },
-        b"another change"
-    ));
-    assert_eq!(saved, Some((ADD, b"original".as_slice())));
-}
-
-#[test]
-fn only_a_permitted_author_and_exact_parent_can_submit_a_change() {
-    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    for parent in [
-        Parent {
-            group: [0; HASH_LEN],
-            ..BASE
-        },
-        Parent { epoch: 6, ..BASE },
-        Parent {
-            transcript: [0; HASH_LEN],
-            ..BASE
-        },
-    ] {
-        r.observe(Candidate { parent, ..ADD });
+fn a_non_admin_can_only_prune_proven_withdrawals() {
+    let revoked = Roster::from([AM]);
+    let prune = change(BASE, CAROL, Prune(AM), 11);
+    assert!(!prune.matches_removes(&initial(), &[AM], &Roster::new()));
+    assert!(prune.matches_removes(&initial(), &[AM], &revoked));
+    assert!(!prune.matches_removes(&initial(), &[AM, AP], &revoked));
+    let after = prune.apply(&initial(), &ADMINS, &revoked).unwrap();
+    assert!(after.contains(&AP) && !after.contains(&AM));
+    for op in [Evict(AM.owner), Add(EVE), Prune(AP), Repair(AM)] {
+        assert!(change(BASE, CAROL, op, 10)
+            .apply(&initial(), &ADMINS, &revoked)
+            .is_none());
     }
-    r.observe(Candidate {
-        author: CAROL,
-        ..ADD
-    });
-    assert!(r.candidates.is_empty());
-    assert_eq!(r.finish(true), Decision::Pending);
+    assert!(change(BASE, CAROL, Refresh, 9)
+        .apply(&initial(), &ADMINS, &revoked)
+        .is_some());
 }
 
 #[test]
-fn removal_beats_add_in_both_orders_and_withholds_the_losing_welcome() {
-    for local in MEMBERS {
-        for [a, b] in [[ADD, REMOVE], [REMOVE, ADD]] {
-            let mut r = Round::new(BASE, &ADMINS, &MEMBERS, local);
-            r.observe(a);
-            r.observe(b);
-            let result = r.finish(true);
-            if local == CAROL {
-                assert_eq!(result, Decision::Removed);
-            } else {
-                assert_eq!(
-                    result,
-                    Decision::Install {
-                        winner: ALICE,
-                        release_welcome: false,
-                        unresolved_removal: false,
-                    }
-                );
-            }
-        }
+fn withdrawing_the_last_administrator_permits_pruning_but_stops_admission() {
+    let before = Roster::from([BOB, CAROL, DAN]);
+    let withdrawn = Roster::from([BOB]);
+    let after = change(BASE, CAROL, Prune(BOB), 12)
+        .apply(&before, &ADMINS, &withdrawn)
+        .unwrap();
+    assert_eq!(after, Roster::from([CAROL, DAN]));
+    for roster in [&before, &after] {
+        assert!(change(BASE, CAROL, Add(C2ND), 14)
+            .apply(roster, &ADMINS, &withdrawn)
+            .is_none());
     }
 }
 
 #[test]
-fn tie_break_uses_full_id_and_keeps_unresolved_removals_visible() {
-    let mut last = ALICE;
-    last[HASH_LEN - 1] += 1;
-    let admins = [ALICE, last, BOB];
-    let members = [ALICE, last, BOB, CAROL, DAN];
-    let other = Candidate {
-        author: last,
-        change: Remove(DAN),
-        content: [9; HASH_LEN],
-        ..REMOVE
-    };
-    let refresh = Candidate {
-        change: Refresh,
-        content: [10; HASH_LEN],
-        ..ADD
-    };
-    for batch in [
-        [REMOVE, other, refresh],
-        [REMOVE, refresh, other],
-        [other, REMOVE, refresh],
-        [other, refresh, REMOVE],
-        [refresh, REMOVE, other],
-        [refresh, other, REMOVE],
-    ] {
-        let mut r = Round::new(BASE, &admins, &members, BOB);
-        for item in batch {
-            r.observe(item);
-        }
-        assert_eq!(
-            r.finish(true),
-            Decision::Install {
-                winner: ALICE,
-                release_welcome: false,
-                unresolved_removal: true,
-            }
-        );
-    }
-    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    r.observe(Candidate {
-        author: ALICE,
-        ..refresh
-    });
+fn every_pending_removal_blocks_old_audience_releases() {
+    let mut r = Round::new(BOB);
     r.observe(ADD);
+    r.revoked.insert(AM);
     assert_eq!(
         r.finish(true),
         Decision::Install {
             winner: BOB,
             release_welcome: false,
-            unresolved_removal: false,
+            unresolved_removal: true
         }
     );
+    let mut r = Round::new(BOB);
+    r.observe(ADD);
+    r.revoked.insert(BOB);
+    assert_eq!(r.finish(true), Decision::Suspend);
 }
 
 #[test]
-fn duplicate_is_harmless_but_distinct_commits_by_one_author_suspend() {
-    let mut r = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    r.observe(ADD);
-    r.observe(ADD);
+fn exact_parent_and_author_required() {
+    let mut r = Round::new(BOB);
+    for candidate in [
+        change(BASE, EVE, Refresh, 0),
+        change(BASE, AM, Evict(AM.owner), 0),
+        change(BASE, CAROL, Add(EVE), 0),
+        change(BASE, BOB, Repair(BOB), 0),
+        change(Parent { epoch: 8, ..BASE }, AM, Refresh, 0),
+        change(
+            Parent {
+                transcript: [0; 48],
+                ..BASE
+            },
+            AM,
+            Refresh,
+            0,
+        ),
+        change(
+            Parent {
+                group: [0; 48],
+                ..BASE
+            },
+            AM,
+            Refresh,
+            0,
+        ),
+    ] {
+        r.observe(candidate)
+    }
+    assert_eq!(r.finish(true), Decision::Pending);
+}
+
+#[test]
+fn a_losing_add_never_releases_its_welcome() {
+    for batch in [[REMOVE, ADD], [ADD, REMOVE]] {
+        let mut r = Round::new(BOB);
+        for c in batch {
+            r.observe(c)
+        }
+        assert_eq!(
+            r.finish(true),
+            Decision::Install {
+                winner: AM,
+                release_welcome: false,
+                unresolved_removal: false
+            }
+        );
+    }
+}
+
+#[test]
+fn tied_sibling_devices_are_different_authors() {
+    let sibling = change(BASE, AP, Evict(DAN.owner), 9);
+    for batch in [[REMOVE, sibling], [sibling, REMOVE]] {
+        let mut r = Round::new(BOB);
+        for c in batch {
+            r.observe(c)
+        }
+        assert_eq!(
+            r.finish(true),
+            Decision::Install {
+                winner: AM,
+                release_welcome: false,
+                unresolved_removal: true
+            }
+        );
+    }
+    let mut later = AM;
+    later.grant[47] += 1;
+    assert!(REMOVE.rank() < change(BASE, later, Evict(DAN.owner), 9).rank());
+}
+
+#[test]
+fn duplicate_is_harmless_but_distinct_commits_from_one_device_suspend() {
+    let mut r = Round::new(BOB);
+    r.observe(REMOVE);
+    r.observe(REMOVE);
     assert_eq!(r.candidates.len(), 1);
     r.observe(Candidate {
-        content: [9; HASH_LEN],
-        ..ADD
+        content: [99; 48],
+        ..REMOVE
     });
     assert_eq!(r.finish(true), Decision::Suspend);
 }
 
 #[test]
-fn a_partition_can_split_the_group_and_a_late_candidate_cannot_rewind_it() {
-    // Honest peers may have different inputs. A local decision proves no agreement.
-    let mut alice = Round::new(BASE, &ADMINS, &MEMBERS, ALICE);
-    let mut bob = Round::new(BASE, &ADMINS, &MEMBERS, BOB);
-    alice.observe(REMOVE);
-    bob.observe(ADD);
+fn a_late_message_cannot_rewind_an_installed_state() {
+    let mut r = Round::new(BOB);
+    r.observe(ADD);
     assert!(matches!(
-        alice.finish(true),
-        Decision::Install { winner: ALICE, .. }
+        r.finish(true),
+        Decision::Install { winner: BOB, .. }
     ));
-    assert!(matches!(
-        bob.finish(true),
-        Decision::Install {
-            winner: BOB,
-            release_welcome: true,
-            ..
-        }
-    ));
-    bob.observe(REMOVE);
-    assert_eq!(bob.finish(true), Decision::Closed);
-    // Bob could already have released Dan's Welcome. Recovery needs fresh keys.
+    r.observe(REMOVE);
+    assert_eq!(r.finish(true), Decision::Closed);
 }
 
 #[test]

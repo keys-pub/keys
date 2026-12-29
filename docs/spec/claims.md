@@ -10,26 +10,26 @@ Three questions have independent answers.
 | Did the named site serve it? | A direct check of the exact public resource, its account metadata where applicable and its contents | This records one observation through the site and HTTPS. An operator, collaborator or compromised account may also be able to post. |
 | Have I verified this person? | My own [comparison with the owner](history.md#comparing-checkpoints) | Neither a site nor a signature can perform this step for me. |
 
-A [one-key identity](history.md#start-with-one-key) can publish, verify and withdraw claims. Only the owner signs claim events. Adding working keys keeps all commitments and withdrawals intact. An old post can still prove the original association against a later compatible history. Never let that post restore an earlier signer or approve a newly installed key.
+A [one-key identity](history.md#start-with-one-key) can publish, verify and withdraw claims. Only the owner signs claim events. A private [introduction](introductions.md) is a different operation. Device and Archive grants keep all commitments and withdrawals intact. An old post can still prove the original association against a later compatible history. Never let that post restore an earlier signer or approve a newly installed key.
 
 Claims are optional and public by choice. No keys.pub account, registry, verifier service, witness or scheduled refresh is involved. Users can exchange IDs, contacts and evidence directly. Only checking a site's current response requires reaching it. A file or screenshot alone cannot establish what that site served.
 
 ## Signed commitment
 
-Use the [history conventions](history.md#1-identity-and-authority), including big-endian integers, domain separation and the full 48-byte digest. The owner signs one ordinary [Claim frame](history.md#3-state-transitions-and-recovery) with argument C. The frame binds C to the identity, version, event position and predecessor. There is no second signature over the post.
+Use the [history conventions](history.md#binary-conventions), including big-endian integers, domain separation and the full 48-byte digest. The owner signs one ordinary [Claim frame](history.md#state-transitions) with argument C. The frame binds C to the identity, version, event position and predecessor. There is no second signature over the post.
 
 ```
 s(x)    = u8(byteLength(x)) || ASCII(x)
 opening = salt[32] || site[1] || fields
-C       = H(D("claim") || I[48] || 01 || opening)
+C       = H(D("claim") || I[48] || 02 || opening)
 ```
 
-Generate a fresh independent random salt for every new Claim. Keep the opening for later publication. A contact file contains just C for this event. Someone with the file can see claim activity and link a withdrawal to it. The salt keeps undisclosed names and locations from being easily guessed from that file. Posting discloses this opening, the full ID, public keys and history to anyone who can copy it. Multiple posts with the same I are linkable. Never include other openings, local labels or private key material.
+Generate a fresh independent random salt for every new Claim. Keep the opening for later publication. A contact file contains just C for this event. Someone with the file can see claim activity and link a withdrawal to it. The salt helps keep undisclosed names and locations from being easily guessed from that file. Posting discloses this opening, the full ID, public keys, device and Archive grants and history to anyone who can copy it. Multiple posts with the same I are linkable. Never include other openings, local labels or private key material.
 
 | Site byte | Subject and location | Exact fields |
 | --- | --- | --- |
-| `01` | GitHub.com user and Gist | `u64(userID) || s(login) || s(gistID)` |
-| `02` | GitLab.com user and personal snippet | `u64(userID) || s(username) || u64(snippetID)` |
+| `01` | GitHub.com user and Gist | `u64(userID) \|\| s(login) \|\| s(gistID)` |
+| `02` | GitLab.com user and personal snippet | `u64(userID) \|\| s(username) \|\| u64(snippetID)` |
 | `03` | HTTPS host serving one fixed path | `s(host)` |
 
 - Numeric IDs are positive unsigned 64-bit integers. Read exact decimal digits, including values above 2⁵³. Reject signs, fractions, exponent notation, overflow and leading zeros. Never pass them through floating point.
@@ -39,10 +39,10 @@ Generate a fresh independent random salt for every new Claim. Keep the opening f
 
 ## Public post
 
-Write exactly the following ASCII line. The spaces are single bytes `20` hex. Allow no line ending or one final LF or CRLF. Base64url is canonical and unpadded. The middle field is the complete [self-contained ID](history.md#one-id-for-both-roles), containing the Claim and every event through the current head at the time of export.
+Write exactly the following ASCII line. The spaces are single bytes `20` hex. Allow no line ending or one final LF or CRLF. Base64url is canonical and unpadded. The middle field is the complete [self-contained ID](history.md#contact-exchange), containing the Claim and every event through the current head at the time of export.
 
 ```
-keys.pub/1/claim <full> <Base64url(opening)>
+keys.pub/2/claim <full> <Base64url(opening)>
 ```
 
 The angle brackets are placeholders. No BOM, padding, comments, extra lines, embedded whitespace or markup. Bound the post to 7 MiB including any line ending, and to **1,000,000 bytes** on GitHub. A proof contains everything needed for offline signature verification. Its location comes from the authenticated opening. No address in the data triggers an automatic fetch.
@@ -51,7 +51,7 @@ The angle brackets are placeholders. No BOM, padding, comments, extra lines, emb
 
 1. Choose the identity and site. For GitHub create a public Gist in the site's own UI with one file named `keys-pub.txt` containing temporary text. For GitLab create a public personal snippet the same way. Obtain the final resource ID first. For HTTPS choose the exact host and path below.
 2. Read the public account and resource metadata using the selected adapter. Show the normalized handle, numeric user ID, site, exact locator, identity ID and disclosure warning for explicit review. Check the projected post size **before signing**, allowing for CRLF and the new record. If the post later outgrows a service, share contact updates directly. Stop if it cannot fit. For an offline owner transfer only public inputs and compare them on trusted displays.
-3. Generate the opening. Use the [single owner journal](history.md#3-state-transitions-and-recovery) to commit the exact Claim and opening before export. After an interruption resume that event. Never sign a competing successor. A signed event is independent of whether posting succeeds.
+3. Generate the opening. Use the [single owner journal](history.md#state-transitions) to commit the exact Claim and opening before export. After an interruption resume that event. Never sign a competing successor. A signed event is independent of whether posting succeeds.
 4. Export the line. Paste or upload it at that same resource using the site's own publishing tools. Re-fetch it as a public reader and require a match to this exact I, R and C. If posting fails, retry at the same location with the same opening and a complete current history. For a new location issue a new Claim. The client never needs site credentials.
 
 ### Check a site
@@ -72,11 +72,11 @@ Treat API JSON as untrusted transport. Require valid UTF-8, correct types, no du
 
 1. **Authenticate first.** Check [local policy](transitions.md#local-policy), bound the transport and split the exact line. Decode the full ID with the ordinary bundle reader. Verify every frame before interpreting its body. Decode at most 287 opaque opening bytes. Compute C using the verified I and require an exact `04` for C in the supplied history **before** interpreting the opening. Parse the authenticated fields, consuming all bytes. No claim text, contact update or network action follows from a malformed envelope.
 2. **Compare histories.** Use the [same prefix rules](history.md#comparing-checkpoints) for all valid evidence, including contacts learned through files. Keep the longest verified extension for the same profile, I and exact R, with durable withdrawal and conflict records even for an unconfirmed contact whose evidence has been saved. Preserve both sides of a fork and freeze. A different identity cannot update a pin. Apply a valid history independently of whether its site still matches. Never apply a partial bundle. Check the starting snapshot and local policy again at commit and display.
-3. **Decide using all known events.** Blocked profiles, unresolved forks, retirement and known withdrawal preclude a positive current result. For an active C, require every signed field to match the direct observation and requested location. An older post may still match if it is an authenticated prefix of the latest known history and C remains active there. Use only the latest locally authorized keys. A change in a claim never approves a rotation or binds a replacement identity.
+3. **Decide using all known events.** Blocked profiles, unresolved forks, retirement and known withdrawal preclude a positive current result. For an active C, require every signed field to match the direct observation and requested location. An older post may still match if it is an authenticated prefix of the latest known history and C remains active there. Use only the latest locally authorized keys. A change in a claim never approves a new grant or binds a replacement identity.
 4. **Present separate results.** Show the signed status and its sequence and head, the site observation with exact account, resource and local check time, and the independent contact status. Distinguish a live match, a missing or mismatched post, and an unavailable or unperformed check. A previously cached match is historical. If offline, show the last observation as such. Offer an explicit recheck. No guarantee of freshness, exclusivity, ongoing control or real-world identity follows. Several identities may claim the same account. Never auto-pin, merge contacts, change a recipient, grant group access or accept migration on this basis.
 
 **Withdraw.** Select C from the verified owner's history and append `05 || C` as opcode and argument. Only an active C in that history is eligible. No opening, site access or site consent is required. Persist first, then share the updated file or full ID directly with peers. If possible, replace the post with the same opening and a current history that includes the withdrawal, or remove it. A copy of the old post cannot revive a known withdrawal. Reclaiming even the same account and location needs a new salt, C and signature. Keep a separate status per C. Retirement closes every claim.
 
-**If something goes wrong.** Deletion, account loss, an HTTP error and a bad response never create or undo a signed withdrawal. Anyone who sees only an old prefix can miss a withdrawal indefinitely. Exchange the latest history independently when it matters. On owner loss or compromise follow [owner recovery](history.md#loss-or-theft). Site access cannot replace a lost signing key. A [replacement identity](transitions.md#replacing-an-identity) must make fresh claims. Never restore trust or a withdrawn claim from an older backup.
+**If something goes wrong.** Deletion, account loss, an HTTP error and a bad response never create or undo a signed withdrawal. Anyone who sees only an old prefix can miss a withdrawal indefinitely. Exchange the latest history independently when it matters. On owner loss or compromise follow [owner recovery](devices.md#losing-a-device). Site access cannot replace a lost signing key. A [replacement identity](transitions.md#replacing-an-identity) must make fresh claims. Never restore trust or a withdrawn claim from an older backup.
 
 See the [macOS workflow](macos.md#public-claims) and [offline conformance checks](conformance/README.md).

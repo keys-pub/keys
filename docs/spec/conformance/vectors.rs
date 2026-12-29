@@ -11,17 +11,19 @@ use hpke::{
     kem::XWingRejectNonContrib as Wing,
     Deserializable, Kem, OpModeR, Serializable,
 };
-use ml_dsa::{Keypair, MlDsa44, Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ml_dsa::{Keypair, MlDsa65, Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha384};
 
 mod chat;
 mod claims;
+mod devices;
 mod history;
+mod introductions;
 mod ordering;
 mod transition;
 
-type Public = VerifyingKey<MlDsa44>;
+type Public = VerifyingKey<MlDsa65>;
 const HASH_LEN: usize = 48;
 type HashBytes = [u8; HASH_LEN];
 const ID_LEN: usize = HASH_LEN;
@@ -29,13 +31,18 @@ const ID_LEN: usize = HASH_LEN;
 struct IdentityId(HashBytes);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SignerId(HashBytes);
-const SIG: usize = 2420;
-const PUBLIC_KEY: usize = 1312;
+const SIG: usize = 3309;
+const PUBLIC_KEY: usize = 1952;
 const SIGNED_HEADER: usize = ID_LEN + 1;
 const SLOT: usize = 1168;
-const TRAILER: usize = SIGNED_HEADER + PUBLIC_KEY + ID_LEN + 3 * HASH_LEN + 1 + 8 + SIG;
-const CREDENTIAL: usize = SIGNED_HEADER + ID_LEN + 2 * HASH_LEN + SIG;
-const VERSION: u8 = 1;
+const TYPED_HEADER: usize = SIGNED_HEADER + 1;
+const TRAILER: usize = TYPED_HEADER + PUBLIC_KEY + ID_LEN + 3 * HASH_LEN + 1 + 8 + SIG;
+const CREDENTIAL: usize = TYPED_HEADER + ID_LEN + 2 * HASH_LEN + SIG;
+// Independent registries. Do not treat equal codes as interchangeable.
+const I2: u8 = 2;
+const S2: u8 = 2;
+const A2: u8 = 2;
+const C2: u8 = 2;
 
 fn fixtures() -> Value {
     serde_json::from_str(include_str!("vectors.json")).unwrap()
@@ -52,19 +59,22 @@ fn hash(data: &[u8]) -> HashBytes {
     Sha384::digest(data).into()
 }
 fn input(role: &str, p: &[u8]) -> Vec<u8> {
-    [b"keys.pub/", role.as_bytes(), &[0], p].concat()
+    [b"keys.pub/2/", role.as_bytes(), &[0], p].concat()
 }
 fn signing(n: u8) -> Public {
-    SigningKey::<MlDsa44>::from_seed(&[n; 32].into()).verifying_key()
+    SigningKey::<MlDsa65>::from_seed(&[n; 32].into()).verifying_key()
 }
 fn identity_id(owner: &Public) -> IdentityId {
     IdentityId(hash(&input(
         "identity",
-        &[&[VERSION][..], owner.encode().as_slice()].concat(),
+        &[&[I2][..], owner.encode().as_slice()].concat(),
     )))
 }
 fn signer_id(key: &Public) -> SignerId {
-    SignerId(hash(&input("signer", &key.encode())))
+    SignerId(hash(&input(
+        "signer",
+        &[&[I2][..], key.encode().as_slice()].concat(),
+    )))
 }
 fn display_id(hrp: &str, id: &HashBytes) -> String {
     bech32::encode::<Bech32m>(Hrp::parse(hrp).unwrap(), id).unwrap()
@@ -87,15 +97,8 @@ fn parse_signer(text: &str) -> Option<SignerId> {
 fn wing(n: u8) -> <Wing as Kem>::PrivateKey {
     <Wing as Kem>::PrivateKey::from_bytes(&[n; 32]).unwrap()
 }
-fn working(n: u8) -> Vec<u8> {
-    [
-        signing(n).encode().as_slice(),
-        Wing::sk_to_pk(&wing(n + 1)).to_bytes().as_slice(),
-    ]
-    .concat()
-}
 fn verify(key: &Public, role: &str, p: &[u8], raw: &[u8]) -> bool {
-    Signature::<MlDsa44>::try_from(raw).is_ok_and(|sig| key.verify(&input(role, p), &sig).is_ok())
+    Signature::<MlDsa65>::try_from(raw).is_ok_and(|sig| key.verify(&input(role, p), &sig).is_ok())
 }
 
 #[test]
@@ -105,9 +108,9 @@ fn full_ids_are_typed_and_canonical() {
     let signer = signer_id(&signing(4));
     assert_eq!(bytes(&v["signerID"]), signer.0);
     let identity_text =
-        "keys18mjgdjlhkhj6mqvvfqxy62l4dh99cxcxc7qga700cjy20mnansfqdm8w33jthphlem3ypxnurhpkumtllmv";
+        "keys12dryanzatp3p4praw92azn6ks6dpchrzzlx3fmt7em42gkngpszaauj2xykgxzl6z8r0eexft3z55gzsm6x";
     let signer_text =
-        "ksig15uvdufafyze4s6yd8exawks75e48atkhtep65xh7g9262yrzdf4d3j7vaw38zv8yjtxu6pkrvrf72q9n0nf";
+        "ksig1k96eq8ns4sk3gwlaut0z9g8patj5wl9w2u05sqenecjfrrq45sz7uk8denlcay8z3xwyjate96d4ug544cn";
     assert_eq!(parse_identity(identity_text), Some(id));
     assert_eq!(parse_signer(signer_text), Some(signer));
     assert_eq!(parse_signer(identity_text), None);
@@ -121,7 +124,7 @@ fn full_ids_are_typed_and_canonical() {
         &legacy_checksum,
         &shortened,
         // Valid Bech32m checksum over nonzero padding.
-        "keys18mjgdjlhkhj6mqvvfqxy62l4dh99cxcxc7qga700cjy20mnansfqdm8w33jthphlem3ypxnurhpkaxat2x7",
+        "keys12dryanzatp3p4praw92azn6ks6dpchrzzlx3fmt7em42gkngpszaauj2xykgxzl6z8r0eexft3z5445yw85",
     ] {
         assert_eq!(parse_identity(invalid), None);
     }
@@ -129,26 +132,34 @@ fn full_ids_are_typed_and_canonical() {
 
 // Deterministic signing here uses published test seeds only.
 fn sign_test(seed: u8, role: &str, prefix: &[u8]) -> Vec<u8> {
-    let key = SigningKey::<MlDsa44>::from_seed(&[seed; 32].into());
-    let sig: Signature<MlDsa44> = key.sign(&input(role, prefix));
+    let key = SigningKey::<MlDsa65>::from_seed(&[seed; 32].into());
+    let sig: Signature<MlDsa65> = key.sign(&input(role, prefix));
     [prefix, sig.encode().as_slice()].concat()
 }
 
-fn authenticated<'a>(f: &'a [u8], size: usize, role: &str, key: &Public) -> Option<&'a [u8]> {
-    if f.len() != size || f[ID_LEN] != VERSION || f[..ID_LEN] != signer_id(key).0 {
+fn authenticated<'a>(
+    f: &'a [u8],
+    size: usize,
+    format: u8,
+    role: &str,
+    key: &Public,
+) -> Option<&'a [u8]> {
+    if f.len() != size || f[ID_LEN..TYPED_HEADER] != [format, I2] || f[..ID_LEN] != signer_id(key).0
+    {
         return None;
     }
     let (p, sig) = f.split_at(f.len() - SIG);
-    verify(key, role, p, sig).then_some(&p[SIGNED_HEADER..])
+    verify(key, role, p, sig).then_some(&p[TYPED_HEADER..])
 }
 
+// An Archive can still be read with an old key. Check historical authority at the
+// fixture's selected checkpoint, without claiming a signing time or live approval.
 fn valid_signature(v: &Value, text: &[u8], signed: &[u8], mode: u8, binding: HashBytes) -> bool {
     let bundle = bytes(&v["contact"]);
-    let state = history::replay(&bundle[..history::CREATED_END]).unwrap();
+    let state = history::alice(&bundle, 5);
     authorized_signature(&state, text, signed, mode, binding)
 }
 
-// Given an already selected and approved history, check its exact signing epoch.
 fn authorized_signature(
     state: &history::History,
     text: &[u8],
@@ -156,36 +167,79 @@ fn authorized_signature(
     mode: u8,
     binding: HashBytes,
 ) -> bool {
-    let Some(raw) = state.signer(mode) else {
-        return false;
-    };
-    if mode == 0 && binding != [0; HASH_LEN] {
+    if signed.len() != TRAILER || mode > 1 || (mode == 0 && binding != [0; HASH_LEN]) {
         return false;
     }
+    let raw = &signed[TYPED_HEADER..TYPED_HEADER + PUBLIC_KEY];
     let key = Public::decode(&raw.try_into().unwrap());
-    let Some(body) = authenticated(signed, TRAILER, "content", &key) else {
+    let Some(body) = authenticated(signed, TRAILER, S2, "content", &key) else {
         return false;
     };
-    body == [
-        raw,
-        &state.pin.id,
-        &state.working_epoch,
-        &[mode],
-        &binding,
-        &(text.len() as u64).to_be_bytes(),
-        &hash(text),
-    ]
-    .concat()
+    let grant: HashBytes = body[PUBLIC_KEY + ID_LEN..PUBLIC_KEY + ID_LEN + HASH_LEN]
+        .try_into()
+        .unwrap();
+    state.signer(&grant, history::DOCUMENT) == Some(raw)
+        && body
+            == [
+                raw,
+                &state.pin.id,
+                &grant,
+                &[mode],
+                &binding,
+                &(text.len() as u64).to_be_bytes(),
+                &hash(text),
+            ]
+            .concat()
 }
 
 #[test]
-fn detached_signature() {
+fn direct_and_delegated_documents_use_distinct_grants() {
     let v = fixtures();
-    let message = v["message"].as_str().unwrap().as_bytes();
-    let signature = bytes(&v["detached"]);
-    assert_eq!(signature.len(), 3982);
-    assert!(valid_signature(&v, message, &signature, 0, [0; HASH_LEN]));
-    assert!(!valid_signature(&v, b"other", &signature, 0, [0; HASH_LEN]));
+    let bundle = bytes(&v["contact"]);
+    let msg = v["message"].as_str().unwrap().as_bytes();
+    let direct = bytes(&v["firstSignature"]);
+    let mac = bytes(&v["detached"]);
+    assert_eq!(TRAILER, 5512);
+    for (n, owner_ok, mac_ok) in [
+        (1, true, false),
+        (2, false, true),
+        (6, false, true),
+        (7, false, false),
+        (9, false, false),
+        (11, false, false),
+    ] {
+        let state = history::alice(&bundle, n);
+        assert_eq!(
+            authorized_signature(&state, msg, &direct, 0, [0; 48]),
+            owner_ok
+        );
+        assert_eq!(authorized_signature(&state, msg, &mac, 0, [0; 48]), mac_ok);
+    }
+    assert!(!valid_signature(&v, b"other", &mac, 0, [0; 48]));
+    assert!(!valid_signature(&v, msg, &mac, 1, [0; 48]));
+}
+
+#[test]
+fn document_routing_context_and_original_bytes_are_covered() {
+    let v = fixtures();
+    let msg = v["message"].as_str().unwrap().as_bytes();
+    let original = bytes(&v["detached"]);
+    let check = |s: &[u8]| valid_signature(&v, msg, s, 0, [0; 48]);
+    for i in [0, 48, 49, 50, 2002, 2050, 2098, 2099, 2154, 2202, 5511] {
+        let mut damaged = original.clone();
+        damaged[i] ^= 1;
+        assert!(!check(&damaged));
+    }
+    assert!(!check(&original[..5511]));
+    // Even with a good signature the signer cannot borrow another device's grant.
+    let mut prefix = original[..TRAILER - SIG].to_vec();
+    prefix[2050..2098].copy_from_slice(&bytes(&v["heads"][2]));
+    assert!(!check(&sign_test(4, "content", &prefix)));
+    assert!(!check(&sign_test(
+        4,
+        "mls-leaf",
+        &original[..TRAILER - SIG]
+    )));
 }
 
 const CHUNK: usize = 1_048_576;
@@ -287,15 +341,15 @@ fn open_archive(
     let (flags, count) = (a[5], usize::from(a[6]));
     let len = u64::from_be_bytes(a[7..].try_into().ok()?);
     if &a[..4] != b"KEYS"
-        || a[4] != VERSION
-        || flags > 1
+        || a[4] != A2
+        || !matches!(flags, 0 | S2)
         || !(1..=32).contains(&count)
         || len > 1 << 36
     {
         return None;
     }
     let len = usize::try_from(len).ok()?;
-    let n = len.checked_add(usize::from(flags) * TRAILER)?;
+    let n = len.checked_add(usize::from(flags == S2) * TRAILER)?;
     let (header, blob) = object.split_at_checked(15 + count * SLOT)?;
     if blob.len() != encrypted_length(n)? {
         return None;
@@ -306,10 +360,10 @@ fn open_archive(
         .filter_map(|(i, slot)| unwrap_slot(a, slot, i as u8, recipient))
         .collect();
     let [key] = keys.as_slice() else { return None };
-    let binding = hash(header);
+    let binding = hash(&input("archive", header));
     let mut plain = unseal(blob, key, &binding, n)?;
     let (original, trailer) = plain.split_at(len);
-    if flags == 1 && !valid_signature(v, original, trailer, 1, binding) {
+    if flags == S2 && !valid_signature(v, original, trailer, 1, binding) {
         return None;
     }
     plain.truncate(len);
@@ -323,7 +377,7 @@ fn archive_reopens_with_original_key_after_rotation() {
     let text = v["message"].as_str().unwrap().as_bytes();
     let saved = wing(5).to_bytes();
     assert_eq!(open_archive(&v, &object, &wing(5)).as_deref(), Some(text));
-    assert!(open_archive(&v, &object, &wing(20)).is_none());
+    assert!(open_archive(&v, &object, &wing(27)).is_none());
     let restored = <Wing as Kem>::PrivateKey::from_bytes(&saved).unwrap();
     assert_eq!(open_archive(&v, &object, &restored).as_deref(), Some(text));
 }
@@ -333,18 +387,18 @@ fn archive_export() {
     let v = fixtures();
     let message = v["message"].as_str().unwrap().as_bytes();
     for (name, flags, seeds, text) in [
-        ("archive", 1, &[18u8, 5][..], message),
+        ("archive", S2, &[18u8, 5, 20][..], message),
         ("emptyArchive", 0, &[18u8][..], &[][..]),
     ] {
         let object = bytes(&v[name]);
-        assert_eq!(object.len(), if flags == 1 { 6362 } else { 1199 });
+        assert_eq!(object.len(), if flags == S2 { 9060 } else { 1199 });
         assert_eq!(object[5..7], [flags, seeds.len() as u8]);
         let (a, rest) = object.split_at(15);
         for (i, seed) in seeds.iter().enumerate() {
             let slot = &rest[i * SLOT..(i + 1) * SLOT];
             let recipient = wing(*seed);
             assert!(unwrap_slot(a, slot, i as u8, &recipient).is_some());
-            assert!(unwrap_slot(a, slot, 1 - i as u8, &recipient).is_none());
+            assert!(unwrap_slot(a, slot, (i + 1) as u8, &recipient).is_none());
             assert!(unwrap_slot(a, slot, i as u8, &wing(10)).is_none());
             assert_eq!(open_archive(&v, &object, &recipient).as_deref(), Some(text));
             assert!(open_archive(&v, &object[..object.len() - 1], &recipient).is_none());
@@ -356,7 +410,7 @@ fn archive_export() {
 fn archive_authenticates_header_slots_and_payload() {
     let v = fixtures();
     let object = bytes(&v["archive"]);
-    let recipients = [wing(18), wing(5)];
+    let recipients = [wing(18), wing(5), wing(20)];
     let reject = |f: &[u8]| {
         for key in &recipients {
             assert!(open_archive(&v, f, key).is_none());
@@ -365,7 +419,7 @@ fn archive_authenticates_header_slots_and_payload() {
     for size in [0, 14, 15, 15 + SLOT, object.len() - 1] {
         reject(&object[..size]);
     }
-    for (i, byte) in [(0, 0), (4, 2), (5, 2), (6, 0), (6, 33), (7, 255)] {
+    for (i, byte) in [(0, 0), (4, 1), (5, 1), (5, 0), (6, 0), (6, 33), (7, 255)] {
         let mut bad = object.clone();
         bad[i] = byte;
         reject(&bad);
@@ -377,6 +431,7 @@ fn archive_authenticates_header_slots_and_payload() {
         15 + SLOT,
         15 + 2 * SLOT - 1,
         15 + 2 * SLOT,
+        15 + 3 * SLOT,
         object.len() - 1,
     ] {
         let mut bad = object.clone();
@@ -398,17 +453,21 @@ struct Context {
     group: HashBytes,
     epoch: u64,
     sender: HashBytes,
+    grant: HashBytes,
+    transcript: HashBytes,
 }
 
 fn context(v: &Value) -> Context {
     let alice: HashBytes = bytes(&v["identity"]).try_into().unwrap();
-    let mut admins = [alice, history::bob_at_creation(v).id];
+    let mut admins = [alice, identity_id(&signing(14)).0];
     admins.sort();
-    let policy = [&[1, 0][..], &[22; 32], &[2], &admins[0], &admins[1]].concat();
+    let policy = [&[C2, I2, 0][..], &[22; 32], &[2], &admins[0], &admins[1]].concat();
     Context {
         group: hash(&input("mls-group", &policy)),
         epoch: 7,
         sender: alice,
+        grant: bytes(&v["heads"][2]).try_into().unwrap(),
+        transcript: [87; 48],
     }
 }
 
@@ -419,7 +478,9 @@ impl Context {
             &[
                 self.group.as_slice(),
                 &self.epoch.to_be_bytes(),
+                &self.transcript,
                 &self.sender,
+                &self.grant,
                 prefix,
             ]
             .concat(),
@@ -427,7 +488,7 @@ impl Context {
     }
 
     fn open(&self, d: &[u8], blob: &[u8], now: u64) -> Option<Vec<u8>> {
-        if d.len() != 82 + HASH_LEN || d[..2] != [VERSION, 4] {
+        if d.len() != 82 + HASH_LEN || d[..2] != [C2, 4] {
             return None;
         }
         let len = u64::from_be_bytes(d[34..42].try_into().ok()?);
@@ -464,6 +525,14 @@ fn attachment_binds_authenticated_mls_context() {
             ..ctx
         },
         Context { epoch: 8, ..ctx },
+        Context {
+            grant: [12; 48],
+            ..ctx
+        },
+        Context {
+            transcript: [12; 48],
+            ..ctx
+        },
         Context {
             sender: wrong_sender,
             ..ctx
