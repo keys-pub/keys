@@ -20,7 +20,7 @@ Use the pinned profile, media type or explicit import choice to select exactly o
 
 Maintain a release inventory of every dependency, including transitive uses inside providers. Track the affected security property, affected versions, owners, dependencies of the recovery path and the earliest period in doubt. This follows [NIST's guidance on crypto agility](https://csrc.nist.gov/pubs/cswp/39/upd1/considerations-for-achieving-crypto-agility/final) and [RFC 7696 §2.4](https://www.rfc-editor.org/rfc/rfc7696.html#section-2.4).
 
-| Where SHA-384 is used in version 1 | What needs review or replacement |
+| Where wire profile `01` uses SHA-384 | What needs review or replacement |
 | --- | --- |
 | Identity and signer IDs, history heads and epochs | Pin comparison, key authorization, replay and retirement |
 | Claim commitments and self-contained IDs | Owner, service, account, post, withdrawal and prefix checks |
@@ -63,7 +63,7 @@ Use the ordinary [contact exchange](history.md#4-contact-exchange) for all repla
 
 ## Emergency after trust is lost
 
-If confidence in SHA-384 is lost, Alice can block version 1 immediately, even on a disconnected Mac. Preserve the original observations privately. An advisory alone cannot select a replacement. Verify new software independently, then follow the steps above. No old key or verifier is needed.
+If confidence in SHA-384 is lost, Alice can block wire profile `01` immediately, even on a disconnected Mac. Preserve the original observations privately. An advisory alone cannot select a replacement. Verify new software independently, then follow the steps above. No old key or verifier is needed.
 
 A later problem with an older profile does not invalidate a genuinely independent verification. If that comparison was skipped, relied on an affected channel, or was restored from uncertain state, require it again. A new profile protects future use. It cannot retrospectively restore lost confidentiality, authorship or integrity.
 

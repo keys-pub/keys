@@ -257,3 +257,13 @@ Monitor the v1 protocol comparison update on keys-pub/keys PR #176, branch spec/
 ## Protocol name
 
 Call it Keys.pub Protocol 2, Not "Keys" protocol
+
+## Follow-up on the design goals
+
+keys.pub was inspired by Keybase but simplified to be more like PGP... I want v2 to be an improved version that can handle.. multiple devices (and losing them), group chats, hardware keys, passkeys (idk?), post quantum, room to handle weakened crypto from AI, using latest research, using sigchains for trust webs and starting simple then building up.  Is V2 doing this.. if you started over from scratch with this in mind would v2 be like it is now?
+
+This review is advisory. The specification edit clarifies which wire profile the earlier naming request refers to. It adds no new protocol behavior.
+
+## Delegated check after clarifying the profile name
+
+Recheck keys-pub/keys PR #176 on spec/macos-sigchain-v2 in GPT-6 Luna after the profile naming clarification. Confirm the latest head, monitor all checks to completion, and fix failures in scope without weakening tests. Commit and push fixes and recheck if needed. Do not merge, deploy or change settings. Report head and final status. This prompt is logged.
