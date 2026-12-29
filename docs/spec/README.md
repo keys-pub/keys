@@ -1,13 +1,15 @@
 # Keys Protocol 1
 
-Alice wants to send Bob a file. They exchange signed contacts and compare the IDs and history heads on their devices. Alice can then encrypt an archive for Bob, sign a document or invite him to a chat. If Alice wants to associate a GitHub account with her identity, she can also post a signed claim. Contact exchange, messaging and revocation work without a Keys account or hosted infrastructure.
+Alice creates [one key and one sigchain](history.md#start-with-one-key). She signs a file and posts a claim on GitHub. Bob can verify the signature and the signed claim offline with her contact file. He can check the public post directly. He needs no key of his own for verification.
+
+When Alice wants to receive encrypted files or chat, she can [add working keys](history.md#add-encryption-and-chat) with one event. Her ID and earlier claims stay the same. Bob compares her new checkpoint before using the new keys. Contact exchange, messaging and revocation work without a Keys account or hosted infrastructure.
 
 **Design decision.** Start a new protocol family with one owner key per identity, direct verification and peer delivery. The owner signs each change once. Users control which profiles to trust locally. There is no periodic check-in. The protocol has no compatibility reader, imported trust or fallback suite. This is a draft with test examples. It changes no deployed app or wire format.
 
 | Decision | Benefit | Limit |
 | --- | --- | --- |
-| [One owner](history.md#1-identity-and-authority) | Rotate working keys without changing the ID. Keep the owner secret offline if desired. | Anyone with that secret can sign changes. Suspected compromise requires a new identity. |
-| [One ID for signing and encryption](history.md#one-id-for-both-roles) | Paste the self-contained ID or import a contact file to recover both public keys offline. | The short ID alone needs a saved contact. No global lookup or assurance of freshness. |
+| [One key and one history](history.md#start-with-one-key) | Sign and manage claims immediately. Add or rotate working keys without changing the ID. | Signing directly unlocks the owner. Suspected owner compromise requires a new identity. |
+| [One ID for signing and encryption](history.md#one-id-for-both-roles) | Paste the self-contained ID or import a contact file to recover the public keys installed so far offline. | The short ID alone needs a saved contact. No global lookup or assurance of freshness. |
 | [Public claims](claims.md) | Sign a link to GitHub, GitLab or an HTTPS host. Revoke it through the same history, even after losing site access. | The site's response is evidence at check time. Public links expose the association and never grant personal trust. |
 | [Independent migration](transitions.md) | A new pin can be verified without using the old algorithm. | Every contact has to compare again. A disconnected user can miss a warning indefinitely. |
 | [MLS for conversations](groups.md) | One protocol for two people and larger groups, with one encrypted message per send. | Peers can see different rosters until they reconnect. Repairs require an independent verified channel. |
@@ -18,7 +20,7 @@ Alice wants to send Bob a file. They exchange signed contacts and compare the ID
 
 1. **First contact.** The app verifies the bundle. Compare the complete profile, ID, sequence and head against the owner's trusted display. A signature alone cannot bind a local label to a person.
 2. **Optional claim.** Check the signed link and the public post separately. A claim or withdrawal advances the history without replacing the working keys. It never confirms an owner or an unreviewed rotation.
-3. **Working key change.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A [planned rotation on the same trusted device](groups.md#rotating-on-the-same-device) can keep chats in place by changing the MLS credential. A new or suspect device requires a fresh join. A verified retirement closes that identity.
+3. **Add or change working keys.** The owner signs the next event and shares the updated bundle directly. Recipients reject rollback, freeze conflicting histories and compare the new checkpoint before using new keys. A [planned rotation on the same trusted device](groups.md#rotating-on-the-same-device) can keep chats in place by changing the MLS credential. A new or suspect device requires a fresh join. A verified retirement closes that identity.
 4. **Owner loss or algorithm change.** Verify a new identity independently. If an algorithm is suspect, [block the profile on this device](transitions.md#local-policy). Never use a suspect history to decide which replacement to trust. Refresh keys, rebuild chats and assess existing files. An update cannot repair already exposed data.
 
 ## Conversations
@@ -45,11 +47,12 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 | Raw signature | 2,420 bytes |
 | Identity or signer ID | 48 bytes, 88 Bech32m characters |
 | Archive public key | 1,216 bytes |
-| Create, Rotate or RotateInPlace event | 5,054 bytes |
+| One-key Create event | 2,526 bytes |
+| Create with pair, Install or rotate (`02`), or RotateInPlace | 5,054 bytes |
 | Claim or RevokeClaim event | 2,574 bytes |
 | Retire event | 2,526 bytes |
-| Contact file after creation | 6,417 bytes |
-| Self-contained identity ID after creation | 8,581 characters |
+| Contact file at creation | 3,889 bytes with one key or 6,417 with the pair installed |
+| Self-contained identity ID at creation | 5,211 or 8,581 characters respectively |
 | Standalone signature record | 3,982 bytes |
 | Keys credential inside MLS | 2,613 bytes |
 | Attachment descriptor | 130 bytes |
@@ -62,7 +65,7 @@ Peers exchange one-time KeyPackages directly. An unused package enables a first 
 3. Each [sigchain](https://keys.pub/docs/specs/sigchain.html) starts at 1, omits the first predecessor and links subsequent statements with SHA-256 of the previous signed serialization. [The Go code](../../sigchain.go) checks the key, order and link and tracks revocations by sequence. The [directory](https://keys.pub/docs/webapi/sigchain.html) stores JSON by key and sequence.
 4. [The serializer](../../statement.go) signs ordered, compact JSON with an empty `.sig` value. It then inserts a padded Base64 signature. The [published verification recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) removes 88 bytes at `[9:97]`. The Go reader extracts those bytes, **decodes JSON to find the signer**, checks the extracted signature against the field, then reserializes, compares and verifies. The comparison protects the exact serialization. The body decoder still runs before authentication.
 
-**One ID, two independent keys.** ML-DSA-44 and X-Wing have no specified public conversion. The [owner fingerprint and the working epoch](history.md#what-a-fingerprint-identifies) identify different things. One identifies the owner. The other fingerprints the owner-signed installation of a specific working pair. The full form carries the signed keys. The stable 48-byte digest identifies the owner across rotations. Publishing a common private seed would expose the secrets. A central lookup service would add availability and trust requirements.
+**One ID as capabilities grow.** ML-DSA-44 and X-Wing have no specified public conversion. The [owner fingerprint and the working epoch](history.md#what-a-fingerprint-identifies) identify different things. One identifies the owner. The other identifies the signed event that authorized the current signer. A user who wants the owner offline from the outset can create the identity with a working pair. The full form carries the signed keys. The stable 48-byte digest identifies the owner across rotations. Publishing a common private seed would expose the secrets. A central lookup service would add availability and trust requirements.
 
 **One signature per claim.** A [salted commitment](claims.md#signed-commitment) binds the account and exact post to a single signed event. Each post discloses just its own opening. The same contact reader checks it offline. A recipient can apply a signed withdrawal without knowing the account name or contacting any site.
 

@@ -137,6 +137,32 @@ func claimExamples() throws -> [String: Any] {
 }
 
 let message = Data("Hello, Keys!\n".utf8)
+
+// One ML-DSA key signs the initial history, a document and a site link.
+// Installing an independent working pair preserves the original identity.
+func oneKeyExamples() throws -> [String: Any] {
+    let signer = try TestSigner(60)
+    let id = identity(signer)
+    let first = try history(signer, 1, id, 1, Data())
+    let opening = seed(63) + Data([3, 11]) + Data("example.net".utf8)
+    let c = hash(domain("claim") + id + Data([1]) + opening)
+    let claim = try history(signer, 2, head(first), 4, c)
+    let extended = try history(signer, 3, head(claim), 2, working(61))
+    let withdrawal = try history(signer, 4, head(extended), 5, c)
+    var bundle = id + Data([1]) + signer.publicKey
+    for frame in [first, claim, extended, withdrawal] {
+        bundle += shortNumber(frame.count) + frame
+    }
+    var body = signer.publicKey + id + head(first) + Data([0])
+    body += zeroDigest + number(message.count) + hash(message)
+    let signed = try record("content", signer, body)
+    return [
+        "contact": bundle.base64EncodedString(),
+        "detached": signed.base64EncodedString(),
+        "opening": opening.base64EncodedString()
+    ]
+}
+
 func signature(_ binding: Data?, _ mode: UInt8, over data: Data = message) throws -> Data {
     let sk = try TestSigner(4)
     var body = sk.publicKey + alice + epoch
@@ -208,6 +234,7 @@ func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
     return try header + chunks(plaintext, key: key, binding: binding)
 }
 let examples: [String:Any] = try [
+    "oneKey": oneKeyExamples(),
     "claims": claimExamples(),
     "signerID": keyID(TestSigner(4)).base64EncodedString(),
     "contact": contact.base64EncodedString(),

@@ -6,6 +6,65 @@ fn signed(role: &str, seed: u8, body: &[u8]) -> Vec<u8> {
     sign_test(seed, role, &[id.0.as_slice(), &[VERSION], body].concat())
 }
 
+fn authorized_leaf(state: &history::History, record: &[u8], key: &[u8]) -> bool {
+    let Some((content, _)) = state.working_keys else {
+        return false;
+    };
+    let signer = Public::decode(&content.try_into().unwrap());
+    key.len() == PUBLIC_KEY
+        && key != content
+        && key != state.owner
+        && authenticated(record, CREDENTIAL, "mls-leaf", &signer)
+            == Some(
+                [state.pin.id.as_slice(), &state.working_epoch, &hash(key)]
+                    .concat()
+                    .as_slice(),
+            )
+}
+
+#[test]
+fn owner_cannot_authorize_a_leaf_or_signed_archive_even_with_a_valid_signature() {
+    let v = fixtures();
+    let bundle = bytes(&v["oneKey"]["contact"]);
+    let simple = history::replay(&bundle[..history::ONE_KEY_END]).unwrap();
+    let extended = history::replay(&bundle).unwrap();
+    let leaf = signing(33).encode();
+    let message = v["message"].as_str().unwrap().as_bytes();
+    let binding = hash(b"test archive header");
+    for h in [&simple, &extended] {
+        for seed in [60, 61] {
+            let signer = signing(seed);
+            let expected = h.working_keys.is_some() && seed == 61;
+            let credential = signed(
+                "mls-leaf",
+                seed,
+                &[h.pin.id.as_slice(), &h.working_epoch, &hash(&leaf)].concat(),
+            );
+            assert!(authenticated(&credential, CREDENTIAL, "mls-leaf", &signer).is_some());
+            assert_eq!(authorized_leaf(h, &credential, &leaf), expected);
+            let archived = signed(
+                "content",
+                seed,
+                &[
+                    signer.encode().as_slice(),
+                    &h.pin.id,
+                    &h.working_epoch,
+                    &[1],
+                    &binding,
+                    &(message.len() as u64).to_be_bytes(),
+                    &hash(message),
+                ]
+                .concat(),
+            );
+            assert!(authenticated(&archived, TRAILER, "content", &signer).is_some());
+            assert_eq!(
+                authorized_signature(h, message, &archived, 1, binding),
+                expected
+            );
+        }
+    }
+}
+
 #[test]
 fn mls_leaf_authority_and_roster_policy() {
     let v = fixtures();
@@ -153,20 +212,7 @@ fn a_planned_rotation_binds_the_next_leaf_to_the_verified_owner_and_epoch() {
     // This tests the Keys credential inside a provider-validated self Commit.
     // A result here does not by itself authorize application sends.
     let matches = |next: &history::History, record: &[u8], key: &[u8]| {
-        if !history::planned_successor(&parent, next) {
-            return false;
-        }
-        let (content, _) = next.working_keys.unwrap();
-        let signer = Public::decode(&content.try_into().unwrap());
-        key.len() == PUBLIC_KEY
-            && key != content
-            && key != next.owner
-            && authenticated(record, CREDENTIAL, "mls-leaf", &signer)
-                == Some(
-                    [parent.pin.id.as_slice(), &next.working_epoch, &hash(key)]
-                        .concat()
-                        .as_slice(),
-                )
+        history::planned_successor(&parent, next) && authorized_leaf(next, record, key)
     };
     assert!(matches(&at(4), &credential, &leaf));
     assert!(matches(&at(6), &credential, &leaf)); // Later claims do not change the working epoch.

@@ -24,6 +24,8 @@ Keys uses the same pure ML-DSA-44 signature algorithm and SHA-384 hash as this s
 
 ### Device credentials
 
+Require an [installed working pair](history.md#add-encryption-and-chat) for every participant before issuing or accepting a credential, KeyPackage or invitation. A one-key contact cannot join. Its owner signature is never valid for the credential below. Adding working keys creates no MLS state or membership by itself.
+
 Use [MLS basic credentials](https://www.rfc-editor.org/rfc/rfc9420.html#section-5.3) with exactly the following 2,613 bytes as the opaque identity. K, I, D and H follow the [Keys encoding](history.md#1-identity-and-authority). The working epoch is the head of the event that installed the signer. The MLS epoch is a separate group counter.
 
 ```

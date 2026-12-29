@@ -143,14 +143,33 @@ fn authenticated<'a>(f: &'a [u8], size: usize, role: &str, key: &Public) -> Opti
 }
 
 fn valid_signature(v: &Value, text: &[u8], signed: &[u8], mode: u8, binding: HashBytes) -> bool {
-    let key = signing(4);
+    let bundle = bytes(&v["contact"]);
+    let state = history::replay(&bundle[..history::CREATED_END]).unwrap();
+    authorized_signature(&state, text, signed, mode, binding)
+}
+
+// Given an already selected and approved history, check its exact signing epoch.
+fn authorized_signature(
+    state: &history::History,
+    text: &[u8],
+    signed: &[u8],
+    mode: u8,
+    binding: HashBytes,
+) -> bool {
+    let Some(raw) = state.signer(mode) else {
+        return false;
+    };
+    if mode == 0 && binding != [0; HASH_LEN] {
+        return false;
+    }
+    let key = Public::decode(&raw.try_into().unwrap());
     let Some(body) = authenticated(signed, TRAILER, "content", &key) else {
         return false;
     };
     body == [
-        key.encode().as_slice(),
-        &bytes(&v["identity"]),
-        &bytes(&v["heads"][0]),
+        raw,
+        &state.pin.id,
+        &state.working_epoch,
         &[mode],
         &binding,
         &(text.len() as u64).to_be_bytes(),

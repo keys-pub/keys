@@ -218,3 +218,18 @@ Is that desirable? Should we reconsider?
 ## Delegated verification of the rotation update
 
 Monitor the revised trusted-device rotation rules on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup through completion of every check on the newest head. Include queued jobs, retry cancellations before runner start on the current head only, and fix any failures within scope without weakening checks. Commit and push any fixes, recheck the head and report the SHA and results. Do not merge, deploy or change settings. This prompt is already logged.
+
+## Follow-up on a single signing key and history
+
+while you are doing that.,..
+
+consider...
+
+the old keys v1  was just a single key with 1 sigchain and that was super nice
+
+
+could we do that and then build upon that? but allow simple things to use the single key and sigchain
+
+## Delegated verification of the one-key update
+
+Monitor the one-key update on keys-pub/keys PR #176, branch spec/macos-sigchain-v2, with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup. Keep monitoring the current head until ALL six checks finish. Do not conclude while macOS is queued. If GitHub cancels before assigning a runner, retry that job on the current head and continue monitoring. Fix in-scope failures without weakening checks, commit and push any fixes, and recheck the new head. Do not merge, deploy, or change settings. Report the verified head and each result. This prompt is already logged.

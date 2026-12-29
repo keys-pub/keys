@@ -40,8 +40,22 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | 43, 44 | Claim example working pair after rotation |
 | 45–48 | Test salts for GitHub, GitLab, HTTPS and a new GitHub claim |
 | 49 | Fresh leaf signer for the same-device rotation in the claim example |
+| 60, 61, 62, 63 | One-key owner, later content signer and Archive recipient, HTTPS opening salt |
 
-### Single-owner contact
+### One key and one history
+
+`oneKey.contact` contains four [events](../history.md#start-with-one-key) in one bundle. Slice it at each cumulative size. The 88-character ID stays fixed.
+
+| Event | Contact bytes | Full ID characters | What changes |
+| --- | ---: | ---: | --- |
+| Create with empty argument | 3,889 | 5,211 | Owner signs documents under the content domain |
+| Claim for `example.net` | 6,465 | 8,645 | The opening in `oneKey.opening` can be shared |
+| Install both working keys with `02` | 11,521 | 15,387 | Compare the new checkpoint before use. Direct signing ends |
+| RevokeClaim | 14,097 | 18,821 | A known withdrawal takes precedence over the earlier post |
+
+`oneKey.detached` signs the same `message` at the initial Create head. [Rust](claims.rs) checks its current authorization at the first two checkpoints and rejects it for new use at the last two. Historical verification still uses the first epoch. [Replay tests](history.rs) also cover retirement without installing keys, invalid first rotations, conflicting successors and attempts to return to a single key.
+
+### Contact starting with working keys
 
 The [history reader](history.rs) verifies Alice's [complete bundle](../history.md#4-contact-exchange). Each signed prefix begins with the full identity ID and version. Each frame ends with one 2,420-byte signature. The header is followed by a two-byte length before each frame.
 

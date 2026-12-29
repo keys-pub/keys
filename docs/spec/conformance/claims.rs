@@ -4,7 +4,7 @@ use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
 use serde_json::json;
 
-const MIN_FULL: usize = text_size(CREATED_END);
+const MIN_FULL: usize = text_size(history::ONE_KEY_END);
 const MAX_FULL: usize = text_size(MAX_BUNDLE);
 const MAX_OPENING: usize = 287;
 const MAX_POST: usize = 7 * 1024 * 1024;
@@ -38,12 +38,12 @@ fn with_full<T>(text: &str, inspect: impl FnOnce(&History) -> Option<T>) -> Opti
 
 #[test]
 fn one_pasted_id_reconstructs_both_working_keys_offline() {
-    assert_eq!((MIN_FULL, MAX_FULL), (8581, 6901595));
+    assert_eq!((MIN_FULL, MAX_FULL), (5211, 6901595));
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
     let first = full(&bundle[..CREATED_END]);
     let second = full(&bundle[..history::ROTATED_END]);
-    assert_eq!(first.len(), MIN_FULL);
+    assert_eq!(first.len(), 8581);
     assert_eq!(first[..88], second[..88]);
     assert_ne!(first, second);
     for (text, seed) in [(&first, 4), (&second, 19)] {
@@ -297,6 +297,68 @@ fn examples() -> (Vec<u8>, [Vec<u8>; 4]) {
 
 const USER: u64 = 9_007_199_254_740_993;
 const GIST: &str = "abababababababababababababababab";
+
+#[test]
+fn one_key_signs_and_proves_a_site_before_enabling_encryption() {
+    let v = fixtures();
+    let data = &v["oneKey"];
+    let bundle = bytes(&data["contact"]);
+    let signed = bytes(&data["detached"]);
+    let message = v["message"].as_str().unwrap().as_bytes();
+    let start = &bundle[..history::ONE_KEY_END];
+    let claimed = &bundle[..6465];
+    let extended = &bundle[..11521];
+    let full_start = full(start);
+    assert_eq!(
+        (start.len(), full_start.len(), bundle.len()),
+        (3889, 5211, 14097)
+    );
+    assert!(with_full(&full_start[..MIN_FULL - 1], |_| Some(())).is_none());
+    let initial = replay(start).unwrap();
+    let claim = replay(claimed).unwrap();
+    let pair = replay(extended).unwrap();
+    let revoked = replay(&bundle).unwrap();
+    let zero = [0; HASH_LEN];
+    assert_eq!(compare(&initial, &claim), Change::ClaimsOnly);
+    assert_eq!(compare(&claim, &pair), Change::ReviewRotation);
+    assert_eq!(compare(&pair, &initial), Change::Older);
+    assert!(!history::planned_successor(&claim, &pair));
+    assert_eq!(compare(&pair, &revoked), Change::ClaimsOnly);
+    for (contact, size) in [
+        (start, 5211),
+        (claimed, 8645),
+        (extended, 15387),
+        (&bundle[..], 18821),
+    ] {
+        let id = full(contact);
+        assert_eq!(id.len(), size);
+        assert_eq!(id[..88], full_start[..88]);
+        with_full(&id, |h| {
+            let direct = h.pin.sequence <= 2;
+            assert_eq!(h.working_keys.is_none(), direct);
+            assert_eq!(h.working_epoch == initial.pin.head, direct);
+            assert_eq!(h.signer(0)? == h.owner, direct);
+            assert_eq!(h.signer(1).is_none(), direct);
+            assert!(h.signer(2).is_none());
+            assert_eq!(authorized_signature(h, message, &signed, 0, zero), direct);
+            assert!(!authorized_signature(h, b"changed", &signed, 0, zero));
+            assert!(!authorized_signature(h, message, &signed, 1, zero));
+            Some(())
+        })
+        .unwrap();
+    }
+    let site = Site::Https("example.net".into());
+    let text = post(claimed, &bytes(&data["opening"]));
+    assert_eq!(check(&text, None, None), Some((Status::Active, None)));
+    assert_eq!(
+        check(&text, Some(&pair), Some(&site)),
+        Some((Status::Active, Some(true)))
+    );
+    assert_eq!(
+        check(&text, Some(&revoked), Some(&site)),
+        Some((Status::Revoked, None))
+    );
+}
 
 #[test]
 fn github_matches_the_specific_account_and_post() {

@@ -10,6 +10,7 @@ const HEADER: usize = SIGNED_HEADER + PUBLIC_KEY;
 const MAX_FRAMES: usize = 1024;
 pub(super) const MAX_BUNDLE: usize = HEADER + (INSTALL + 2) * (MAX_FRAMES - 1) + 2 + TERMINAL;
 pub(super) const CREATED_END: usize = HEADER + 2 + INSTALL;
+pub(super) const ONE_KEY_END: usize = HEADER + 2 + TERMINAL;
 pub(super) const ROTATED_END: usize = CREATED_END + 2 + INSTALL;
 
 // A failed check must never reach the decoder.
@@ -50,6 +51,17 @@ pub(super) struct History<'a> {
     pub active: BTreeSet<HashBytes>,
     pub revoked: BTreeSet<HashBytes>,
     pub retired: bool,
+}
+
+impl History<'_> {
+    // Resolve only the permitted signer for a new content operation.
+    pub(super) fn signer(&self, mode: u8) -> Option<&[u8]> {
+        match (self.retired, self.working_keys, mode) {
+            (false, None, 0) => Some(self.owner),
+            (false, Some((signer, _)), 0 | 1) => Some(signer),
+            _ => None,
+        }
+    }
 }
 
 // Leave room for each outstanding withdrawal and a final retirement.
@@ -103,7 +115,12 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         let arg = &prefix[SIGNED_HEADER + OP + 1..];
         let head = hash(&input("head", prefix));
         match op {
-            1 | 2 | 6 if (next == 1) == (op == 1) && frame.len() == INSTALL => {
+            1 if next == 1 && arg.is_empty() => state.working_epoch = head,
+            1 | 2 | 6
+                if (next == 1) == (op == 1)
+                    && frame.len() == INSTALL
+                    && (op != 6 || state.working_keys.is_some()) =>
+            {
                 let (content, archive) = arg.split_at(PUBLIC_KEY);
                 let (ml_kem, x25519) = archive.split_at(1184);
                 if !used.insert(content) || !used.insert(ml_kem) || !used.insert(x25519) {
@@ -291,6 +308,50 @@ fn reject_before_decoding() {
 }
 
 #[test]
+fn one_key_can_retire_but_cannot_fake_a_device_change_or_revert() {
+    let contact = bytes(&fixtures()["oneKey"]["contact"]);
+    let simple = &contact[..ONE_KEY_END];
+    let event = |base: &[u8], op: u8, arg: &[u8]| {
+        let pin = replay(base).unwrap().pin;
+        let p = [
+            pin.id.as_slice(),
+            &[VERSION],
+            &(pin.sequence + 1).to_be_bytes(),
+            &pin.head,
+            &[op],
+            arg,
+        ]
+        .concat();
+        append(base, &sign_test(60, "history", &p))
+    };
+    let keys = working(61);
+    for bad in [
+        event(simple, 1, &[]),
+        event(simple, 1, &keys),
+        event(simple, 2, &[]),
+        event(simple, 2, &working(60)),
+        event(simple, 6, &keys),
+    ] {
+        assert!(replay(&bad).is_none());
+    }
+    let extended = event(simple, 2, &keys);
+    for op in [1, 2, 6] {
+        assert!(replay(&event(&extended, op, &[])).is_none());
+    }
+    let closed = event(simple, 3, &[]);
+    let retired = replay(&closed).unwrap();
+    assert!(retired.retired);
+    assert!(retired.signer(0).is_none());
+    assert!(retired.signer(1).is_none());
+    assert!(replay(&event(&closed, 2, &keys)).is_none());
+    assert_eq!(compare(&replay(simple).unwrap(), &retired), Change::Retire);
+    assert_eq!(
+        compare(&replay(&extended).unwrap(), &retired),
+        Change::Conflict
+    );
+}
+
+#[test]
 fn outstanding_claims_always_leave_space_for_withdrawals() {
     assert_eq!(CLAIM, 2574);
     assert!(room_to_close(512, 511));
@@ -366,7 +427,7 @@ fn valid_signature_alone_does_not_authorize_a_transition() {
         frame(1, pin.id, 3, &[]),
         frame(1, pin.id, 4, &pin.head),
         frame(1, pin.id, 5, &pin.head),
-        frame(1, pin.id, 1, &[]),
+        frame(1, pin.id, 1, &pin.head),
     ] {
         assert!(replay(&append(&bundle[..HEADER], &f)).is_none());
     }

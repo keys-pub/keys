@@ -10,6 +10,8 @@ Three questions have independent answers.
 | Did the named site serve it? | A direct check of the exact public resource, its account metadata where applicable and its contents | This records one observation through the site and HTTPS. An operator, collaborator or compromised account may also be able to post. |
 | Have I verified this person? | My own [comparison with the owner](history.md#comparing-checkpoints) | Neither a site nor a signature can perform this step for me. |
 
+A [one-key identity](history.md#start-with-one-key) can publish, verify and withdraw claims. Only the owner signs claim events. Adding working keys keeps all commitments and withdrawals intact. An old post can still prove the original association against a later compatible history. Never let that post restore an earlier signer or approve a newly installed key.
+
 Claims are optional and public by choice. No Keys account, registry, verifier service, witness or scheduled refresh is involved. Users can exchange IDs, contacts and evidence directly. Only checking a site's current response requires reaching it. A file or screenshot alone cannot establish what that site served.
 
 ## Signed commitment

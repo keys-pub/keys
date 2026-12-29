@@ -4,6 +4,7 @@
 
 | Event | Action |
 | --- | --- |
+| First working pair | Append `02` to the one-key history and compare the new checkpoint. If the sole signing key may have been exposed, follow owner replacement instead. |
 | Routine working-key rotation | The owner signs the [next event](history.md#3-state-transitions-and-recovery). The ID stays the same. [Planned rotation](groups.md#rotating-on-the-same-device) can update existing conversations on a trusted device. |
 | Lost or exposed owner key | Stop using that identity. Independently verify a fresh one, even within the same profile. |
 | Planned profile change | Install the reviewed successor and compare the new identity. Retire the old one while safe. |
@@ -53,7 +54,7 @@ An owner can install a reviewed successor in advance or obtain it later, includi
 
 Use the ordinary [contact exchange](history.md#4-contact-exchange) for all replacements. There is no redirect, chain of inherited trust or continuity certificate. A planned change and an emergency differ only in what remains safe to do with the old identity.
 
-1. **Create.** Bob creates independent owner and working keys on a clean device, tests recovery and exports the new identity's bundle. For an algorithm change use a newer, reviewed profile. For replacement in the same profile require a different owner key and ID. Never allow downgrade.
+1. **Create.** Bob creates a fresh owner on a clean device, adds independent working keys if needed, tests recovery and exports the new identity's bundle. For an algorithm change use a newer, reviewed profile. For replacement in the same profile require a different owner key and ID. Never allow downgrade.
 2. **Verify.** Alice selects the exact saved entry to replace and replays the new bundle under its own allowed profile. Reject a conflicting, retired or previously superseded destination. Independently compare the new profile, complete ID, sequence and full head. A familiar label, the old chat or an old signature cannot confirm the new keys.
 3. **Confirm locally.** Bind approval to the saved entry, destination checkpoint and both local policy revisions. The source may be blocked. Use its saved data only to identify the entry, without invoking the affected cryptography. Atomically record the independent pin, mark the old entry historical and invalidate old pending work. Do not merge conversations, change recipients of queued data or override another pin.
 4. **Finish.** Bob stops using the old identity. If the old key and algorithm are still trustworthy, he can send a signed retirement separately. It carries no replacement instructions. Each contact must update independently. If interrupted, keep incomplete replacements pending and any earlier block in force.
