@@ -10,12 +10,20 @@ The main weakness is the gap between **valid signed history** and **current, per
 
 Several concrete implementation and specification inconsistencies appear below. None of the checks performed here proves an Ed25519 signature forgery, a SHA-256 collision or a break of X25519, Noise or Saltpack.
 
+### Can an outsider break it?
+
+**I did not find a way for an outsider who lacks the private key to forge a sigchain entry, make a signed document appear to come from that key, or establish a complete valid public account claim for it.** The concrete claim mismatches described below require the owner to sign the outer chain entry, and the full account check still requires a response from the claimed site. They are validation and interoperability defects with potential to mislead callers that skip part of the check. They are not a demonstrated takeover of an honest key.
+
+An attacker who controls **delivery or the directory** can abuse the freshness gap by hiding a withdrawal or supplying a plausible old prefix. An attacker who controls **a proof resource** can make an unbounded fetch consume memory. An attacker who **steals the owner's secret** can sign as that identity and read saved ciphertext for its converted encryption key. The last case is the expected consequence of the deliberately chosen single-key design. It is severe after compromise, but it is not evidence that the key can be derived from its public ID.
+
+This review cannot rule out a vulnerability in unexamined server code, clients, dependencies or cryptographic libraries. The conclusion from the evidence here is **a useful, limited protocol with real availability and trust-state weaknesses, not a demonstrated wholesale cryptographic break**.
+
 ## Findings at a glance
 
 | ID | Severity | Finding | Evidence class |
 | --- | --- | --- | --- |
 | V1-01 | High | A valid chain prefix gives no proof of the latest state | Protocol design |
-| V1-02 | High | One secret controls identity, signing and durable decryption | Protocol design |
+| V1-02 | High impact if compromised | The intentional single secret controls identity, signing and durable decryption | Protocol design |
 | V1-03 | High | Conflicting signed histories have no safe automatic resolution | Protocol design |
 | V1-04 | High | No specified protocol migration or cryptographic recovery path | Protocol design |
 | V1-05 | Medium | Signed site proof omits URL and sequence | Reproduced behavior |
