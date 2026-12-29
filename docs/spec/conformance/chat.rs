@@ -165,15 +165,17 @@ fn direct_package_matches_one_inviter_and_one_welcome() {
 
 // Compare the authenticated type-05 bytes with the approved invitation and the
 // provider-verified outcome. The joiner does not know the parent's secrets.
-fn agreed_expansion(
+fn agreed_invitation(
     raw: &[u8],
     invitation_id: [u8; 32],
+    initial_kind: u8,
     founders: [HashBytes; 2],
     group: HashBytes,
     signer: HashBytes,
     ids: &[HashBytes],
 ) -> bool {
-    if raw.len() != 361
+    if initial_kind > 1
+        || raw.len() != 361
         || ids.len() != 3
         || !ids.is_sorted_by(|a, b| a < b)
         || founders[0] >= founders[1]
@@ -185,7 +187,7 @@ fn agreed_expansion(
     let (header, body) = raw.split_at(36);
     let (policy, outcome) = body.split_at(131);
     header == [&[VERSION, 5][..], &invitation_id, &131u16.to_be_bytes()].concat()
-        && policy[..2] == [VERSION, 0]
+        && policy[..2] == [VERSION, initial_kind]
         && policy[34] == 2
         && policy[35..] == founders.concat()
         && hash(&input("mls-group", policy)) == group
@@ -210,7 +212,7 @@ fn expansion_invitation_matches_the_agreed_welcome() {
     let matches = |raw: &[u8], group: HashBytes, signer: HashBytes, ids: &[HashBytes]| {
         signer == author
             && ids == roster
-            && agreed_expansion(raw, [35; 32], founders, group, signer, ids)
+            && agreed_invitation(raw, [35; 32], 0, founders, group, signer, ids)
     };
     let approved = |raw: &[u8]| matches(raw, parent.group, author, &roster);
     assert!(approved(&invitation));
@@ -226,6 +228,150 @@ fn expansion_invitation_matches_the_agreed_welcome() {
     let mut trailing = invitation.clone();
     trailing.push(0);
     assert!(!approved(&trailing));
+}
+
+// In this alternative Alice keeps both direct threads and creates a third group.
+// All three owners certify new leaves. Only the authenticated direct controls
+// and provider-verified package reservations can associate them with this plan.
+#[test]
+fn a_separate_group_keeps_the_direct_threads_independent() {
+    let v = fixtures();
+    let g = &v["oneKey"]["group"];
+    let fresh = &g["separate"];
+    let a = bytes(&v["oneKey"]["contact"]);
+    let b = bytes(&g["bob"]);
+    let c = bytes(&g["carol"]);
+    let alice = history::replay(&a[..6465]).unwrap();
+    let bob = history::replay(&b[..history::ONE_KEY_END]).unwrap();
+    let carol = history::replay(&c).unwrap();
+    let mut admins = [alice.pin.id, bob.pin.id];
+    admins.sort();
+    let mut roster = [alice.pin.id, bob.pin.id, carol.pin.id];
+    roster.sort();
+
+    let group: HashBytes = bytes(&fresh["groupID"]).try_into().unwrap();
+    let direct: HashBytes = bytes(&g["groupID"]).try_into().unwrap();
+    assert_ne!(group, direct);
+    for (who, key, seed, private_leaf) in [
+        (&alice, "alice", 80, 68),
+        (&bob, "bob", 81, 69),
+        (&carol, "carol", 82, 71),
+    ] {
+        assert!(who.working_keys.is_none());
+        let cert = bytes(&fresh[key]);
+        assert!(authorized_leaf(who, &cert, &signing(seed).encode()));
+        assert!(!authorized_leaf(
+            who,
+            &cert,
+            &signing(private_leaf).encode()
+        ));
+    }
+    let invite_b = bytes(&fresh["inviteBob"]);
+    let invite_c = bytes(&fresh["inviteCarol"]);
+    assert_ne!(invite_b[2..34], invite_c[2..34]);
+    assert_eq!(invite_b[34..], invite_c[34..]);
+    for (raw, id) in [(&invite_b, 78), (&invite_c, 79)] {
+        let check = |kind, gid, author, members: &[HashBytes]| {
+            agreed_invitation(raw, [id; 32], kind, admins, gid, author, members)
+        };
+        assert!(check(1, group, alice.pin.id, &roster));
+        assert!(!check(0, group, alice.pin.id, &roster));
+        assert!(!check(1, direct, alice.pin.id, &roster));
+        assert!(!check(1, group, bob.pin.id, &roster));
+        assert!(!check(1, group, alice.pin.id, &admins));
+        let mut changed = roster;
+        changed[2] = [255; HASH_LEN];
+        assert!(!check(1, group, alice.pin.id, &changed));
+    }
+}
+
+#[test]
+fn founding_requires_every_current_acceptance_in_either_order() {
+    use std::collections::{BTreeMap, BTreeSet};
+    // The provider has verified the peer and one-time package. These local
+    // records are erased on decline, expiry or cancellation of the plan.
+    #[derive(Clone, Copy)]
+    struct Accepted {
+        peer: HashBytes,
+        invitation: [u8; 32],
+        package: HashBytes,
+    }
+
+    let v = fixtures();
+    let fresh = &v["oneKey"]["group"]["separate"];
+    let invitation = |name: &str| bytes(&fresh[name])[2..34].try_into().unwrap();
+    // Distinct stand-ins for package references from an MLS provider.
+    let bob = Accepted {
+        peer: identity_id(&signing(64)).0,
+        invitation: invitation("inviteBob"),
+        package: [1; HASH_LEN],
+    };
+    let carol = Accepted {
+        peer: identity_id(&signing(65)).0,
+        invitation: invitation("inviteCarol"),
+        package: [2; HASH_LEN],
+    };
+    let ready = |requests: &[(HashBytes, [u8; 32])], current: &[Accepted]| {
+        let mut pending = BTreeMap::new();
+        let mut issued = BTreeSet::new();
+        let mut packages = BTreeSet::new();
+        (1..=255).contains(&requests.len())
+            && requests
+                .iter()
+                .all(|&(peer, id)| issued.insert(id) && pending.insert(peer, id).is_none())
+            && current.iter().all(|a| {
+                pending.remove(&a.peer) == Some(a.invitation) && packages.insert(a.package)
+            })
+            && pending.is_empty()
+    };
+    let plan = [(bob.peer, bob.invitation), (carol.peer, carol.invitation)];
+    assert!(ready(&plan, &[bob, carol]));
+    assert!(ready(&plan, &[carol, bob]));
+    assert!(!ready(&plan, &[bob])); // Carol declined or her package expired.
+    assert!(!ready(&plan, &[bob, bob]));
+    assert!(!ready(&plan, &[bob, carol, bob]));
+    assert!(!ready(
+        &plan,
+        &[
+            bob,
+            Accepted {
+                package: bob.package,
+                ..carol
+            }
+        ]
+    ));
+    assert!(!ready(
+        &plan,
+        &[
+            bob,
+            Accepted {
+                invitation: bob.invitation,
+                ..carol
+            }
+        ]
+    ));
+    // After changing the founding roster Alice sends Bob a fresh invitation.
+    let restarted = [(bob.peer, [83; 32])];
+    assert!(!ready(&restarted, &[bob]));
+    assert!(ready(
+        &restarted,
+        &[Accepted {
+            invitation: [83; 32],
+            package: [3; HASH_LEN],
+            ..bob
+        }]
+    ));
+    let duplicate_id = [(bob.peer, bob.invitation), (carol.peer, bob.invitation)];
+    assert!(!ready(
+        &duplicate_id,
+        &[
+            bob,
+            Accepted {
+                invitation: bob.invitation,
+                ..carol
+            }
+        ]
+    ));
 }
 
 #[test]
@@ -389,7 +535,7 @@ mod expansion {
     #[test]
     fn one_sigchain_per_person_from_direct_to_group_and_delegation() {
         use super::{
-            agreed_expansion, authorized_leaf, bytes, fixtures, history, ordering, signing,
+            agreed_invitation, authorized_leaf, bytes, fixtures, history, ordering, signing,
         };
         let examples = fixtures();
         let g = &examples["oneKey"]["group"];
@@ -461,9 +607,10 @@ mod expansion {
         joined.members.sort();
         let invite = bytes(&g["invitation"]);
         let agrees = |signer, audience: &Audience| {
-            agreed_expansion(
+            agreed_invitation(
                 &invite,
                 [75; 32],
+                0,
                 founders,
                 audience.id,
                 signer,

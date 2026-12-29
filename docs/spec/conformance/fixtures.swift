@@ -184,9 +184,14 @@ func oneKeyGroup(_ a: TestSigner, _ firstEpoch: Data) throws -> [String: Any] {
     let policy = Data([1, 0]) + seed(74) + Data([2]) + founders[0] + founders[1]
     let groupID = hash(domain("mls-group") + policy)
     let roster = (founders + [identity(c)]).sorted { $0.lexicographicallyPrecedes($1) }
-    var invite = Data([1, 5]) + seed(75) + shortNumber(policy.count) + policy
-    invite += identity(b) + shortNumber(roster.count)
-    for id in roster { invite += id }
+    func invitation(_ id: UInt8, _ rules: Data, _ author: TestSigner) -> String {
+        var invite = Data([1, 5]) + seed(id) + shortNumber(rules.count) + rules
+        invite += identity(author) + shortNumber(roster.count)
+        for member in roster { invite += member }
+        return invite.base64EncodedString()
+    }
+    // A different choice with the same people. Use fresh leaves for all three.
+    let separate = Data([1, 1]) + seed(77) + Data([2]) + founders[0] + founders[1]
     let text = Data([1, 1]) + seed(76) + Data("Hello, group!".utf8)
     return try [
         "bob": bundle(b, [b1, b2]), "carol": bundle(c, [c1]),
@@ -197,7 +202,15 @@ func oneKeyGroup(_ a: TestSigner, _ firstEpoch: Data) throws -> [String: Any] {
         "carolABC": certify(c, c, head(c1), 72),
         "bobSuccessor": certify(b, TestSigner(66), head(b2), 73),
         "groupID": groupID.base64EncodedString(),
-        "invitation": invite.base64EncodedString(),
+        "invitation": invitation(75, policy, b),
+        "separate": [
+            "groupID": hash(domain("mls-group") + separate).base64EncodedString(),
+            "inviteBob": invitation(78, separate, a),
+            "inviteCarol": invitation(79, separate, a),
+            "alice": certify(a, a, firstEpoch, 80),
+            "bob": certify(b, b, head(b1), 81),
+            "carol": certify(c, c, head(c1), 82)
+        ],
         "text": text.base64EncodedString()
     ]
 }

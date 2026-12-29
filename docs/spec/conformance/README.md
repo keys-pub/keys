@@ -44,6 +44,8 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | 64, 65, 66, 67 | One-key Bob and Carol, then Bob's first delegated signer and Archive key |
 | 68–73 | Alice and Bob's direct leaf signers, Alice and Carol's separate direct leaf signers, Carol's new group leaf and Bob's successor leaf |
 | 74, 75, 76 | Direct founding policy randomness, expansion invitation ID and group text ID |
+| 77, 78, 79 | Separate group policy randomness and distinct invitations for Bob and Carol |
+| 80, 81, 82 | Fresh leaves for Alice, Bob and Carol in the separate group |
 
 ### One key and one history
 
@@ -72,7 +74,13 @@ Each decimal seed means 32 repetitions of that byte unless another length is giv
 | Complete `bob` and `bobSuccessor` | The 8,945-byte history includes Bob's first delegation via `06`. Signer 66 certifies leaf 73. Require the separate MLS handoff and approval. His ID and administrator status stay fixed. |
 | Complete `oneKey.contact` | Alice's later `02` prevents a handoff, even though the final event only revokes a claim. |
 
-The [Rust checks](chat.rs) replay these histories, verify all six leaf credentials and compare the invitation, message bytes and expected roster. They reject a former identity signer as a leaf and check sender membership, transcript selection, message-ID deduplication and UTF-8 limits on text. They use a stand-in for the MLS provider's authenticated ProposalRef. They exercise application decisions and cryptographic bindings outside MLS. No encrypted MLS transcript, group secret or private chat history is present in these public examples.
+The [Rust checks](chat.rs) replay these histories, verify the six leaf credentials in this example and compare the invitation, message bytes and expected roster. They reject a former identity signer as a leaf and check sender membership, transcript selection, message-ID deduplication and UTF-8 limits on text. They use a stand-in for the MLS provider's authenticated ProposalRef. They exercise application decisions and cryptographic bindings outside MLS. No encrypted MLS transcript, group secret or private chat history is present in these public examples.
+
+### A separate group with the same people
+
+Use `oneKey.group.separate` for [the other choice](../groups.md#starting-a-separate-group). Keep the same three public histories. Compare `inviteBob` and `inviteCarol`. Each is 361 bytes. Only bytes 2 through 33 inclusive differ, giving each invitation a fresh ID. The policy starts with `01 01`, yields a distinct `groupID` and names the same two administrators. Alice is the expected committer. The `alice`, `bob` and `carol` credentials authorize three new group leaves. The first group message can use the same frame format at epoch 1.
+
+Rust checks the two invitations and new credentials. A separate policy test takes verified package references as inputs. Both valid responses can arrive in either order. One missing response, a reused package reference or an acceptance for a cancelled roster cannot complete the founding set.
 
 ### Contact starting with working keys
 

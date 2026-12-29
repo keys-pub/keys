@@ -241,3 +241,7 @@ So update the v2 spec with the simple setup... then use it to build up the proto
 ## Delegated verification of one-key group messaging
 
 Monitor the one-key MLS update on keys-pub/keys PR #176 with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup. Follow all six jobs on the newest head through completion, including queued macOS. Retry jobs canceled before acquiring a runner. Fix in-scope failures without weakening tests, commit and push fixes and monitor the new head again. Do not merge, deploy or change settings. Report head and results. This prompt is already logged.
+
+## Delegated verification of starting a separate group
+
+Monitor the separate group and expansion examples on keys-pub/keys PR #176 with gh pr view 176 --repo keys-pub/keys --json headRefOid,statusCheckRollup. Follow all six jobs on the newest head through completion, including queued macOS. Use gh run watch on the latest Test run and do not finish while macOS is queued. Retry jobs canceled before acquiring a runner. Fix in-scope failures without weakening tests, commit and push fixes and monitor the new head again. Do not merge, deploy or change settings. Report head and results. This prompt is already logged.
