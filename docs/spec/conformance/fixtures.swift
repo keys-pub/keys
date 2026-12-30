@@ -189,11 +189,17 @@ let group = hash(domain("mls-group") + direct)
 let emptyPoint = Data(repeating: 0, count: 56)
 func point(_ n: Int) -> Data { number(n) + Data(repeating: UInt8(80+n), count: 48) }
 func offer(_ intent: UInt8, _ nonce: UInt8, _ rules: Data, _ base: Data,
-           _ from: Data, _ by: Data, _ to: Data, _ audience: [Data]) -> [String: String] {
+           _ from: Data, _ by: Data, _ to: Data, _ audience: [Data],
+           kind: UInt8? = nil, replacing: [Data] = []) -> [String: String] {
     let start = Data([c2, intent]) + seed(nonce)
-    let resultKind: UInt8 = intent == 4 ? 1 : rules[2] // examples start from their founding kind
+    let resultKind: UInt8 = kind ?? (intent == 4 ? 1 : rules[2])
     var raw = pack(start, shortNumber(rules.count), rules, base, Data([resultKind]), from, by, to, shortNumber(audience.count))
     for e in audience.sorted(by: { $0.lexicographicallyPrecedes($1) }) { raw += e }
+    precondition((intent == 5) == !replacing.isEmpty)
+    if intent == 5 {
+        raw += shortNumber(replacing.count)
+        for e in replacing.sorted(by: { $0.lexicographicallyPrecedes($1) }) { raw += e }
+    }
     let bound = start + hash(domain("invite") + raw)
     return ["offer": raw.base64EncodedString(), "binding": bound.base64EncodedString()]
 }
@@ -205,7 +211,16 @@ let invites = [
     offer(1, 95, separate, emptyPoint, ap, ap, ct, [ap, bl, ct])
 ]
 let exchange = seed(37)
-let repair = pack(Data([c2]), group, point(7), ap, bl, exchange)
+// Expanded direct conversation, now in group mode. Independent reservations.
+let repairs = [
+    offer(5, 37, direct, point(7), ap, ap, bl, [ap, bl, ct], kind: 1, replacing: [bl]),
+    offer(5, 96, direct, point(7), ap, ap, bl, [ap, bl, ct], kind: 1, replacing: [bl, ct]),
+    offer(5, 97, direct, point(7), ap, ap, ct, [ap, bl, ct], kind: 1, replacing: [bl, ct])
+]
+// Logical control payloads with synthetic ref and tag. No MLS secrets or keys.
+let evictRef = Data(repeating: 98, count: 48), confirmation = Data(repeating: 99, count: 48)
+let heads = pack(shortNumber(1), point(7), shortNumber(1), evictRef, confirmation)
+let fetch = pack(point(7), point(7), shortNumber(1), evictRef)
 let probe = pack(Data([c2, 7]), seed(38), group, ap, exchange, Data([1]), number(0))
 
 func attachment(_ data: Data, id: UInt8) throws -> (Data, Data) {
@@ -260,7 +275,8 @@ let examples: [String:Any] = try [
     ],
     "invitations": invites,
     "text": (Data([c2, 1]) + seed(76) + Data("Hello, group!".utf8)).base64EncodedString(),
-    "repair": repair.base64EncodedString(), "probe": probe.base64EncodedString(),
+    "repairs": repairs, "probe": probe.base64EncodedString(),
+    "sync": ["heads": heads.base64EncodedString(), "fetch": fetch.base64EncodedString()],
     "attachment": descriptorBytes.base64EncodedString(), "blob": blob.base64EncodedString(),
     "boundaries": boundaries,
     "archive": archive(message, signed: true, recipients: [18,5,20]).base64EncodedString(),

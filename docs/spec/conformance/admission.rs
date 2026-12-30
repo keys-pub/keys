@@ -54,8 +54,8 @@ fn one_expired_incumbent_blocks_the_next_welcome_until_its_refresh() {
     );
 }
 
-// The complete typed binding stands for the verified offer or verified repair
-// record plus reservation facts. No network message sets this phase.
+// One typed offer binding plus immutable reservation facts. A message alone
+// can never advance the local phase.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
     Reserved,
@@ -118,7 +118,12 @@ fn ordinary_and_repair_reservations_recheck_the_exact_same_facts() {
     let mut policy = Settings::new();
     let package = [7; 48];
     let release = [8; 48];
-    for binding in [bytes(&v["invitations"][0]["offer"]), bytes(&v["repair"])] {
+    for binding in [
+        bytes(&v["invitations"][0]["binding"]),
+        bytes(&v["repairs"][0]["binding"]),
+        bytes(&v["repairs"][1]["binding"]),
+    ] {
+        assert_eq!(binding.len(), 82);
         let mut h = Handoff {
             binding: binding.clone(),
             package,
@@ -193,14 +198,14 @@ fn all_255_recipients_get_their_own_slot_and_one_common_tree() {
         })
         .collect();
     let targets = slots.iter().map(|p| p.0).collect();
-    let common = 2_188_566;
+    let common = 2_188_052;
     assert_eq!(
         welcome_cost(&targets, &slots, common, 0),
-        Some((2_519_301, 558_415_065))
+        Some((2_518_787, 558_283_995))
     );
     assert_eq!(
-        welcome_cost(&targets, &slots, common, 3_139_778).unwrap().0,
-        5_659_079
+        welcome_cost(&targets, &slots, common, 3_139_266).unwrap().0,
+        5_658_053
     );
     for bad in [256 * MIB, usize::MAX] {
         assert!(welcome_cost(&targets, &slots, common, bad).is_none());
@@ -209,4 +214,204 @@ fn all_255_recipients_get_their_own_slot_and_one_common_tree() {
     assert!(welcome_cost(&targets, &slots, 16 * MIB, 0).is_none());
     slots[0] = slots[1];
     assert!(welcome_cost(&targets, &slots, common, 0).is_none());
+}
+
+// Model restart at each durable boundary. The exact install operation
+// survives a crash. No implementation may reconstruct it from a peer reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Join {
+    group: HashBytes,
+    package: HashBytes,
+    welcome: HashBytes,
+    result: HashBytes,
+    revision: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Journal {
+    Reserved(Join),
+    Prepared(Join), // same-ID old instance closed, before first provider use
+    Spent(Join),
+    Joined(Join),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Storage {
+    Unused,
+    Consumed,
+    Installed(Join),
+    Unknown,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    CloseAndPrepare,
+    StageExact,
+    Reconcile,
+    CompleteOnce,
+    AlreadyJoined,
+    Hold,
+}
+
+fn resume(
+    journal: Journal,
+    actual: Storage,
+    wanted: Join,
+    old_live: bool,
+    permitted: bool,
+) -> Next {
+    use Journal::*;
+    use Next::*;
+    use Storage::*;
+    let (Reserved(bound) | Prepared(bound) | Spent(bound) | Joined(bound)) = journal;
+    if bound != wanted || !permitted || (old_live && !matches!(journal, Reserved(_))) {
+        return Hold;
+    }
+    match (journal, actual) {
+        (Reserved(_), Unused) => CloseAndPrepare,
+        (Prepared(_), Unused) => StageExact,
+        (Prepared(_) | Spent(_), Consumed) => Reconcile,
+        (Prepared(_), Installed(confirmed)) if confirmed == wanted => CompleteOnce,
+        (Joined(_), Installed(confirmed)) if confirmed == wanted => AlreadyJoined,
+        _ => Hold,
+    }
+}
+
+#[test]
+fn interruption_never_reuses_a_spent_package_or_reopens_an_old_participation() {
+    use Journal::*;
+    use Next::*;
+    use Storage::*;
+    let op = Join {
+        group: [1; 48],
+        package: [2; 48],
+        welcome: [3; 48],
+        result: [4; 48],
+        revision: 6,
+    };
+    for (journal, store, next) in [
+        (Reserved(op), Unused, CloseAndPrepare),
+        (Prepared(op), Unused, StageExact),
+        (Prepared(op), Consumed, Reconcile),
+        (Spent(op), Consumed, Reconcile),
+        (Prepared(op), Installed(op), CompleteOnce),
+        (Joined(op), Installed(op), AlreadyJoined),
+    ] {
+        assert_eq!(resume(journal, store, op, false, true), next);
+        assert_eq!(resume(journal, store, op, false, false), Hold);
+        assert_eq!(resume(journal, Unknown, op, false, true), Hold);
+        if journal != Reserved(op) {
+            assert_eq!(resume(journal, store, op, true, true), Hold);
+        }
+        for wrong in [
+            Join {
+                group: [0; 48],
+                ..op
+            },
+            Join {
+                welcome: [8; 48],
+                ..op
+            },
+            Join {
+                package: [7; 48],
+                ..op
+            },
+            Join {
+                result: [6; 48],
+                ..op
+            },
+            Join { revision: 7, ..op },
+        ] {
+            assert_eq!(resume(journal, store, wrong, false, true), Hold);
+            assert_eq!(resume(journal, Installed(wrong), op, false, true), Hold);
+        }
+    }
+    for journal in [Spent(op), Joined(op)] {
+        assert_eq!(resume(journal, Unused, op, false, true), Hold);
+    }
+}
+
+// Index only installed private handshakes. The provider supplies the original
+// bytes and the contact reader supplies the endpoints continuous across a step.
+#[derive(Clone)]
+struct CachedStep {
+    group: HashBytes,
+    parent: [u8; 56],
+    result: [u8; 56],
+    eligible: BTreeSet<Endpoint>,
+    proposal: Option<Vec<u8>>,
+    commit: Vec<u8>,
+}
+
+fn catch_up(
+    range: &[CachedStep],
+    group: HashBytes,
+    mut from: [u8; 56],
+    tip: [u8; 56],
+    requester: Endpoint,
+    mut may_release: impl FnMut(Endpoint, &[u8]) -> bool,
+) -> Option<Vec<&[u8]>> {
+    if !(1..=1024).contains(&range.len()) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut size = 0usize;
+    for step in range {
+        if step.group != group
+            || from != step.parent
+            || from == tip
+            || !step.eligible.contains(&requester)
+        {
+            return None;
+        }
+        for part in step.proposal.iter().chain([&step.commit]) {
+            size = size.checked_add(part.len())?;
+            if !(1..=16 * MIB).contains(&part.len()) || size > 256 * MIB {
+                return None;
+            }
+            parts.push(part.as_slice());
+        }
+        from = step.result;
+    }
+    (from == tip && parts.iter().all(|p| may_release(requester, p))).then_some(parts)
+}
+
+#[test]
+fn private_catch_up_needs_every_original_audience_and_a_current_route() {
+    let device = Endpoint {
+        owner: [1; 48],
+        grant: [2; 48],
+    };
+    let sibling = Endpoint {
+        grant: [3; 48],
+        ..device
+    };
+    let step = |n| CachedStep {
+        group: [9; 48],
+        parent: [n; 56],
+        result: [n + 1; 56],
+        eligible: [device].into(),
+        proposal: (n == 2).then_some(vec![22]),
+        commit: vec![n],
+    };
+    let path = [step(1), step(2), step(3)];
+    let permits = |e, _: &[u8]| e == device;
+    let read = |r: &[CachedStep], e| catch_up(r, [9; 48], [1; 56], [4; 56], e, permits).is_some();
+    assert_eq!(
+        catch_up(&path, [9; 48], [1; 56], [4; 56], device, permits).unwrap(),
+        [&[1][..], &[22], &[2], &[3]]
+    );
+    assert!(!read(&path[1..], device));
+    assert!(!read(&path[..2], device));
+    assert!(!read(&[step(1), step(3), step(2)], device));
+    assert!(catch_up(&path, [8; 48], [1; 56], [4; 56], device, permits).is_none());
+    assert!(catch_up(&path, [9; 48], [1; 56], [4; 56], sibling, |_, _| true).is_none());
+    let mut interrupted = path.clone();
+    interrupted[1].eligible.clear();
+    assert!(!read(&interrupted, device));
+    let mut allowed = 2;
+    assert!(catch_up(&path, [9; 48], [1; 56], [4; 56], device, |_, _| {
+        allowed -= 1;
+        allowed >= 0
+    })
+    .is_none());
+    assert_eq!(allowed, -1);
+    assert!(!read(&vec![step(1); 1025], device));
 }

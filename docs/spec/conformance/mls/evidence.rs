@@ -2,6 +2,8 @@
 //! single-Remove Commit. The private message still goes through normal MLS
 //! processing on a second device. No application callback or secret export.
 use super::*;
+#[path = "../sync.rs"]
+mod wire;
 use openmls_traits::signatures::{Signer, SignerError};
 use std::cell::RefCell;
 
@@ -23,6 +25,7 @@ pub(super) struct Parent {
     context: Vec<u8>,
     interim: Vec<u8>,
     gid: Vec<u8>,
+    point: wire::Point,
     members: Vec<Member>,
 }
 
@@ -38,6 +41,7 @@ impl Parent {
                 .unwrap(),
             interim: hash(&cat(&[confirmed(g), &tag(g)])),
             gid: g.group_id().as_slice().to_vec(),
+            point: point(g).try_into().unwrap(),
             members: g.members().collect(),
         }
     }
@@ -117,6 +121,7 @@ impl<S> Capture<'_, S> {
         g: &MlsGroup,
         peer: &MlsGroup,
         admins: [&[u8]; 2],
+        sync_tip: Option<wire::Point>,
     ) -> (Vec<u8>, LeafNodeIndex) {
         let (body, signature) = self.pending.into_inner().unwrap();
         assert_eq!(signature.len(), 2420);
@@ -137,6 +142,18 @@ impl<S> Capture<'_, S> {
         let signer = self.parent.member(self.author);
         let endpoint = signer.credential.serialized_content()[50..146].to_vec();
         assert!(admins.contains(&endpoint.as_slice()));
+        // The other path has the same established parent. Exchange this
+        // authenticated sibling separately from its advertised tip.
+        if let Some(tip) = sync_tip {
+            let recovered = carry_side(
+                self.parent,
+                tip,
+                &endpoint,
+                &authenticated_input,
+                &confirmation,
+            );
+            assert_eq!(recovered, record);
+        }
         let message = cat(&[
             &vector(LABEL),
             &vector(&cat(&[&[0, 1], &body, &self.parent.context])),
@@ -181,4 +198,60 @@ impl<S> Capture<'_, S> {
         }
         (endpoint, removed.index)
     }
+}
+
+// Exercise an equal-tip Heads -> Fetch -> Path exchange using actual
+// AuthenticatedContent. Supply the exact record to the parent checks above.
+// Both peers know the same anchor. The carrier and consent are test inputs.
+fn carry_side(
+    parent: &Parent,
+    tip: wire::Point,
+    author: &[u8],
+    action: &[u8],
+    tag: &[u8],
+) -> Vec<u8> {
+    let gid = parent.gid.as_slice().try_into().unwrap();
+    let actor = author.try_into().unwrap();
+    let reference = wire::reference(gid, &parent.point, actor, action).unwrap();
+    let raw = VLBytes::tls_deserialize_exact(tag).unwrap();
+    assert_eq!(raw.as_slice().len(), 48);
+    let heads = cat(&[
+        &2u16.to_be_bytes(),
+        &parent.point,
+        &tip,
+        &1u16.to_be_bytes(),
+        &reference,
+        raw.as_slice(),
+    ]);
+    let (points, inventory) = wire::heads(&heads).unwrap();
+    let query = wire::fetch(tip, &points, &inventory, &wire::Inventory::new()).unwrap();
+    let (steps, mut missing) = wire::requested(&query, &points, &inventory).unwrap();
+    assert_eq!(steps, 0);
+    let encoded = cat(&[action, tag]);
+    let path = cat(&[
+        &[0, 0, 0, 1],
+        &parent.point,
+        &[0, 0],
+        &(encoded.len() as u32).to_be_bytes(),
+        &encoded,
+    ]);
+    let received = wire::path_data(&path, steps).unwrap();
+    assert!(received.installed.is_empty());
+    let [(anchor, record)] = received.sides.as_slice() else {
+        panic!()
+    };
+    assert_eq!(anchor, &parent.point);
+    assert!(record.proposal.is_none());
+    let (signed, confirmation) = record.commit.split_at(action.len());
+    let r = wire::reference(gid, anchor, actor, signed).unwrap();
+    assert!(missing.remove(&r) && missing.is_empty());
+    assert_eq!(vector(&inventory[&r]), confirmation);
+    // Only after locally persisting the verified evidence, a second
+    // comparison can finish without a second transfer.
+    let again = wire::fetch(tip, &points, &inventory, &inventory).unwrap();
+    assert_eq!(
+        wire::requested(&again, &points, &inventory),
+        Some((0, Default::default()))
+    );
+    record.commit.to_vec()
 }

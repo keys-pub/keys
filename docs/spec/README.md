@@ -17,7 +17,7 @@ The two events have different effects. **An owner withdrawal stops relying on a 
 | 5. [Enroll and lose a device](devices.md) | Grant separate document and chat rights, then withdraw one device. | A fresh signer on each device. Protect owner control independently before relying on recovery. |
 | 6. [Send or keep a file](messages.md) | Deliver a file through a chat, or export a portable Archive. | An accepted conversation for sending. Separate, explicitly selected decryption grants for Archive. |
 | 7. [Two people, three devices](groups.md) | Message offline contacts, admit devices and expand to a group. | A fresh MLS leaf for each admitted device. A single-use package before an offline start. |
-| 8. [Reconnect after a split](reconnect.md) | Check branches, preserve withdrawals and restore stranded endpoints. | Sufficient verified evidence, a live continuing branch and an independent private route. |
+| 8. [Reconnect and recover](reconnect.md) | Compare pending removals even on matching heads. Catch up, reconcile a split or review a fresh join. | Verified evidence, a continuing membership and an independent private route for repair. |
 | 9. [Replace cryptography](transitions.md) | Block a dependency locally or change one purpose independently. | Reviewed software and independent verification wherever trust was lost. |
 | 10. [Build for macOS](macos.md) | Implement workflows in a new Rust core and native Swift frontend. | Tested storage, provider, recovery and user-interface contracts. |
 
@@ -36,6 +36,8 @@ Suppose Alice has the same two devices in both an existing direct chat and a gro
 Losing the owner is different. If the owner secret could have been copied or two authenticated histories conflict, freeze the disputed identity. Re-establish a new identity independently. No signature by the disputed key can determine who should control it.
 
 A restored owner key without a [current, exclusive writer](devices.md#current-writer-after-interruption) cannot safely continue the sigchain. A new conversation admission cannot restore old message keys. Conversely, leaving a group does not require withdrawing a healthy phone everywhere. A [deliberate return](groups.md#return-after-removal) can keep its active device grant with new consent, new MLS keys and a new join boundary.
+
+An offline member with its original signer and group state first tries [ordinary catch-up](reconnect.md#ordinary-catch-up). A historical Add can outlive the provider's acceptance window. A reviewed replacement can restore future traffic after an independently verified gap. An approved [joint replacement](reconnect.md#one-replacement-procedure) can also restore two devices that missed their first Welcomes together. Neither operation can replace a lost signer, restore old messages or cancel an expulsion.
 
 ## What the ID means
 
@@ -70,7 +72,7 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 | A2 GrantArchive / HPKE recipient slot | 4,680 / 1,168 |
 | S2 signature record / C2 credential identity | 5,512 / 3,503 |
 | C2 attachment descriptor | 130 |
-| C2 invitation binding / Repair binding | 82 / 329 |
+| C2 signed offer binding for admission or replacement | 82 |
 
 ## Why these choices
 
@@ -82,8 +84,8 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 
 ### Shared checks
 
-Use one [typed proof history](history.md) for account claims and introductions, one [staging and chunk reader](messages.md#one-reader-two-release-decisions) for files, one [reservation procedure](groups.md#one-reservation-per-operation) for joining a group and one [final approval check](transitions.md#one-release-check) across workflows. Bind each decision to its original purpose. Changing the intended audience, device, policy or group point invalidates the relevant approvals. A public proof cannot grant authority.
+Use one [typed proof history](history.md) for account claims and introductions, one [staging and chunk reader](messages.md#one-reader-two-release-decisions) for files, one [reservation procedure](groups.md#one-reservation-per-operation) for joining a group and one [final approval check](transitions.md#one-release-check) across workflows. Bind each decision to its original purpose. Changing the intended audience, device, policy or group point invalidates the relevant approvals. A public proof cannot grant authority. For chat use one [signed offer](groups.md#invitations-and-joining), one [typed Commit constructor](groups.md#construct-exactly-the-approved-change) and one [durable join](groups.md#one-durable-join). The authorization rules still differ by intent.
 
 ## Before release
 
-Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Require [signer qualification](history.md#signing-provider-contract), [all-leaf admission checks](groups.md#check-the-whole-tree-before-inviting), bounded shared Welcome storage and [detached handshake validation](reconnect.md#what-the-mls-adapter-must-supply). Keep unsupported workflows disabled.
+Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Require [signer qualification](history.md#signing-provider-contract), [all-leaf admission checks](groups.md#check-the-whole-tree-before-inviting), bounded shared Welcome storage and [detached handshake validation](reconnect.md#what-the-mls-adapter-must-supply). Keep unsupported workflows disabled. Require private decision exchange on equal heads, interrupted first use of a package, reviewed re-entry after blocked catch-up and a batch in which every affected device consents. Keep unattended repair disabled until these conditions are demonstrated.

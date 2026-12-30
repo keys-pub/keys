@@ -180,13 +180,13 @@ fn approval_is_bound_to_group_owner_exact_key_and_grant() {
 }
 
 #[derive(Clone, Debug)]
-struct Policy {
-    initial: u8,
-    random: [u8; 32],
-    admins: Vec<HashBytes>,
+pub(super) struct Policy {
+    pub(super) initial: u8,
+    pub(super) random: [u8; 32],
+    pub(super) admins: Vec<HashBytes>,
 }
 impl Policy {
-    fn encode(&self) -> Option<Vec<u8>> {
+    pub(super) fn encode(&self) -> Option<Vec<u8>> {
         if !(1..=8).contains(&self.admins.len())
             || !self.admins.is_sorted_by(|a, b| a < b)
             || self.initial > 1
@@ -206,22 +206,27 @@ impl Policy {
     }
 }
 #[derive(Clone)]
-struct Offer {
-    intent: u8,
-    result_kind: u8,
-    nonce: [u8; 32],
-    policy: Policy,
-    epoch: u64,
-    transcript: HashBytes,
-    initiator: Endpoint,
-    committer: Endpoint,
-    target: Endpoint,
-    roster: Vec<Endpoint>,
+pub(super) struct Offer {
+    pub(super) intent: u8,
+    pub(super) result_kind: u8,
+    pub(super) nonce: [u8; 32],
+    pub(super) policy: Policy,
+    pub(super) epoch: u64,
+    pub(super) transcript: HashBytes,
+    pub(super) initiator: Endpoint,
+    pub(super) committer: Endpoint,
+    pub(super) target: Endpoint,
+    pub(super) roster: Vec<Endpoint>,
+    pub(super) replacements: Vec<Endpoint>,
 }
 impl Offer {
-    fn encode(&self) -> Option<Vec<u8>> {
+    pub(super) fn encode(&self) -> Option<Vec<u8>> {
         let policy = self.policy.encode()?;
-        if !valid_roster(&self.roster) {
+        if !valid_roster(&self.roster)
+            || (self.intent == 5
+                && (!valid_roster(&self.replacements) || self.replacements.len() > 255))
+            || (self.intent != 5 && !self.replacements.is_empty())
+        {
             return None;
         }
         let mut bytes = [
@@ -241,15 +246,21 @@ impl Offer {
         for e in &self.roster {
             bytes.extend(e.encode())
         }
+        if self.intent == 5 {
+            bytes.extend((self.replacements.len() as u16).to_be_bytes());
+            for e in &self.replacements {
+                bytes.extend(e.encode())
+            }
+        }
         Some(bytes)
     }
-    fn binding(&self) -> Option<Vec<u8>> {
+    pub(super) fn binding(&self) -> Option<Vec<u8>> {
         let offer = self.encode()?;
         Some([&offer[..34], &hash(&input("invite", &offer))].concat())
     }
     // The caller reconstructs this offer from the authenticated senders,
     // parent and resulting tree. The binding came from the signed KeyPackage.
-    fn valid(&self, parents: &[Endpoint], kind: u8, binding: &[u8]) -> bool {
+    pub(super) fn valid(&self, parents: &[Endpoint], kind: u8, binding: &[u8]) -> bool {
         let author = self.committer;
         let target = self.target;
         let before = people(parents);
@@ -261,7 +272,7 @@ impl Offer {
             || self.result_kind != if self.intent == 4 { 1 } else { kind }
             || !parents.contains(&author)
             || !parents.contains(&self.initiator)
-            || parents.contains(&target)
+            || (parents.contains(&target) != (self.intent == 5))
             || !self.roster.contains(&target)
             || (self.intent != 4 && author != self.initiator)
             || self.binding().as_deref() != Some(binding)
@@ -285,7 +296,7 @@ impl Offer {
         if self.epoch == 0
             || self.epoch == u64::MAX
             || (kind == 1 && !self.policy.admins.iter().any(|i| before.contains(i)))
-            || self.roster.len() != parents.len() + 1
+            || self.roster.len() != parents.len() + usize::from(self.intent != 5)
             || !parents.iter().all(|e| self.roster.contains(e))
         {
             return false;
@@ -293,6 +304,15 @@ impl Offer {
         let same = before.contains(&target.owner);
         let founders: BTreeSet<_> = self.policy.admins.iter().copied().collect();
         match (self.intent, kind) {
+            (5, 0 | 1) => {
+                self.roster == parents
+                    && (kind == 1 || before == founders)
+                    && self.replacements.contains(&target)
+                    && self
+                        .replacements
+                        .iter()
+                        .all(|e| *e != author && parents.contains(e))
+            }
             (2, 1) => admin && !same,
             (3, 1) => same && (admin || author.owner == target.owner),
             (3, 0) => after == founders && before.is_subset(&founders),
@@ -338,6 +358,7 @@ fn offers(v: &Value) -> Vec<(Offer, Vec<Endpoint>)> {
                 committer: by,
                 target,
                 roster: sorted(roster),
+                replacements: vec![],
             },
             sorted(parents),
         )
@@ -641,4 +662,67 @@ fn another_device_after_expansion_must_consent_to_group_kind() {
     let fresh = offer.binding().unwrap();
     assert!(offer.valid(&parents, 1, &fresh));
     assert!(!offer.valid(&parents, 0, &fresh));
+}
+
+// One encoding, even when the original two-owner group has expanded.
+#[test]
+fn replacement_binds_the_exact_set_even_when_the_audience_is_unchanged() {
+    let v = fixtures();
+    let [_, ap, bob, c] = examples(&v);
+    let parents = sorted(vec![ap, bob, c]);
+    let mut o = offers(&v).remove(2).0;
+    o.committer = ap;
+    o.initiator = ap;
+    o.epoch = 7;
+    o.transcript = [87; 48];
+    o.intent = 5;
+    for (index, (target, nonce, set)) in [
+        (bob, 37, vec![bob]),
+        (bob, 96, vec![bob, c]),
+        (c, 97, vec![bob, c]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        o.target = target;
+        o.nonce = [nonce; 32];
+        o.replacements = sorted(set);
+        let expected = &v["repairs"][index];
+        assert_eq!(o.encode().unwrap(), bytes(&expected["offer"]));
+        let signed = bytes(&expected["binding"]);
+        assert_eq!(signed.len(), 82);
+        assert!(o.valid(&parents, 1, &signed));
+        assert!(!o.valid(&parents, 0, &signed));
+        assert!(!o.valid(&parents, 1, &o.encode().unwrap()));
+        for set in [
+            vec![],
+            vec![ap],
+            vec![target, target],
+            vec![target, ap],
+            vec![target, bob, c],
+            vec![
+                target,
+                Endpoint {
+                    grant: [13; 48],
+                    ..target
+                },
+            ],
+        ] {
+            let mut wrong = o.clone();
+            wrong.replacements = sorted(set);
+            if let Some(binding) = wrong.binding() {
+                assert!(!wrong.valid(&parents, 1, &binding));
+            }
+        }
+        if index != 0 {
+            let mut wrong = o.clone();
+            wrong.replacements = vec![target];
+            assert_ne!(wrong.binding().unwrap(), signed);
+            assert!(!wrong.valid(&parents, 1, &signed));
+            wrong.replacements = o.replacements.iter().rev().copied().collect();
+            assert!(wrong.binding().is_none());
+        }
+    }
+    o.intent = 3;
+    assert!(o.binding().is_none());
 }
