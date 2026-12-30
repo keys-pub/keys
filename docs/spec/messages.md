@@ -24,7 +24,7 @@ Require ML-KEM encapsulation key validation and strict X25519 public input check
 
 ## Signed content
 
-**Document 02 (S2).** Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. Use [I2 keys and conventions](history.md#binary-conventions). Select the signer and its authority before signing. Use the owner K and Create head G₀ until the first device grant, then the selected device K and its exact live grant G with document rights. No new event. The same rule applies to signing an Archive. An independent decryption grant is never a signer.
+**Document 02 (S2).** Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. Use [I2 keys and conventions](history.md#binary-conventions). Select the signer and its authority before signing. Use the explicitly chosen owner K and Create head G₀ or an approved device K and its exact live private G with document rights. Never retry as another signer. No new event. The same rule applies to signing an Archive. An independent decryption grant is never a signer.
 
 ```
 P = K[48] || 02 || 02 || signingPublicKey[1952] || I[48] || G[48] ||
@@ -45,8 +45,8 @@ For an attached object, split off the final 5,512 bytes after bounding the strea
 Check four separate facts.
 
 1. **Mathematical result.** The key verified the signed bytes, including the content digest and mode.
-2. **Grant.** Match I and exact owner key against the authenticated contact. Was this exact signer authorized by G for documents? For G₀ require R. For a device require its actual issuing event and rights. A key alone proves no association.
-3. **Current local authority.** Require live, undisputed ownership and the same active G. Owner signatures referring to G₀ after enrollment and withdrawn device signatures are historical at most. Without trusted time a signer could have signed after losing authorization.
+2. **Authority.** Match I and R against the authenticated contact. For G₀ require R. For G require the exact [private Device certificate](devices.md#private-permissions), matching key and document rights. A standalone signature contains the verification key and reference, never the certificate. Its holder can link the signer. Without the certificate report the cryptographic result only.
+3. **Current local authority.** Check the live owner, known withdrawals, conflicts and applicable approval for that signer. Enrollment cannot change G₀. A withdrawn grant can support only a historical association. A valid signature provides no trusted signing time.
 4. **Who checked the owner?** Show directly compared, [introduced](introductions.md) with scope, or unconfirmed. Never conflate a signature with personal verification. An unknown key can yield a mathematical result alone. Never contact a network service on open.
 
 ## MLS attachments
@@ -100,7 +100,7 @@ Each recipient slot must name an approved [Archive grant](devices.md#authorize-a
 
 MLS could deliver a key for long-term storage, but each recipient would have to save and restore that key separately. An [MLS exporter](https://www.rfc-editor.org/rfc/rfc9420.html#section-8.5) also depends on a particular group epoch. A later epoch cannot regenerate its output. Never retain old MLS state or replay a Welcome to reopen files. Follow the [MLS deletion schedule](https://www.rfc-editor.org/rfc/rfc9420.html#section-9.2).
 
-Use the latest verified history for every directly compared recipient. Show the owner and each selected J, including any offline recovery key. A separate recovery slot is optional and increases exposure. Never silently include the sender or other devices. Recheck every approval, withdrawal, custodian and key before release. If a selected grant closes, abandon the prepared object and request a new decision. A later compromise of any surviving recipient secret can expose recorded files under [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive has no forward secrecy. Prefer signed Archives. Require explicit confirmation to omit a sender signature.
+Check each directly compared recipient’s public contact and [private evidence](devices.md#sharing-and-checking-permissions). The contact alone supplies no encryption key. Show the owner and each selected J, including any offline recovery key. A separate recovery slot is optional and increases exposure. Never silently include the sender or other devices. Recheck every approval, withdrawal, custodian and key before release. If a selected grant closes, abandon the prepared object and request a new decision. A later compromise of any surviving recipient secret can expose recorded files under [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive has no forward secrecy. Prefer signed Archives. Require explicit confirmation to omit a sender signature.
 
 Resolve 1–32 distinct active `(I, J)` pairs with distinct A2 public keys and components. Several can belong to one person. Randomly permute the slots. Use a fresh random 32-byte content key C and independent single-shot [HPKE Base](#suite) operations. A is the 15-byte prefix below. The first octet after the magic selects A2. The next is `00` for unsigned or `02` for S2. Reject any other combination. L counts M alone. No grant IDs are exposed in the slots.
 
@@ -138,7 +138,7 @@ For an attachment require the authenticated descriptor, full blob digest, curren
 
 ## Opening an archive
 
-Opening is read-only and repeatable under a trusted profile. Time offline does not affect opening. For a blocked profile use only the [reviewed recovery path](transitions.md#existing-files-and-signatures). After rotation, allow an explicitly retained historical archive private key for decryption only. A new key cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.
+Opening is read-only and repeatable under a trusted profile. Time offline does not affect opening. For a blocked profile use only the [reviewed recovery path](transitions.md#existing-files-and-signatures). After rotation, allow an explicitly retained historical archive private key for decryption only. A new key cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [the contact and any required private certificate](#signed-content), which can be checked locally.
 
 1. Inspect only fixed routing fields, bounded slots and ciphertext boundaries before authentication. Require exact magic, version, allowed signature format, count and length bounds. Accept only `15 + 1168*count + n + 16*q` bytes. No trailing objects.
 2. Try every declared slot with one selected private key and require exactly one success. Use the fixed suite and `HPKE.OpenBase(enc, secret, info[i], A, ct)` with the received A and the slot's actual index. Require a 32-byte C. Never expose per-slot failures. HPKE Base alone gives no sender identity.

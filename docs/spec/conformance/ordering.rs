@@ -53,10 +53,10 @@ enum Change {
     // Canonical owner set derived from the authenticated parent indices.
     // Static slices are used only for these fixed, provider-checked fixtures.
     Evict(&'static [Id]),
-    Prune(E),
+    Prune(&'static [E]),
     Add(E),
     Refresh,
-    Repair(E),
+    Repair(&'static [E]),
 }
 use Change::*;
 
@@ -78,6 +78,15 @@ const fn change(parent: Parent, author: E, change: Change, label: u8) -> Candida
 const REMOVE: Candidate = change(BASE, AM, Evict(&[CAROL.owner]), 7);
 const ADD: Candidate = change(BASE, BOB, Add(EVE), 8);
 
+impl Change {
+    fn destinations(&self) -> &[E] {
+        match self {
+            Add(e) => std::slice::from_ref(e),
+            Repair(many) => many,
+            _ => &[],
+        }
+    }
+}
 impl Candidate {
     fn rank(&self) -> (u8, E) {
         let priority = match self.change {
@@ -112,7 +121,11 @@ impl Candidate {
             {
                 next.retain(|x| owners.binary_search(&x.owner).is_err());
             }
-            Prune(e) if revoked.contains(&e) && e != self.author && next.remove(&e) => {}
+            Prune(es)
+                if self.valid_targets(roster, es) && es.iter().all(|e| revoked.contains(e)) =>
+            {
+                next.retain(|e| es.binary_search(e).is_err());
+            }
             Add(e)
                 if (admin || self.author.owner == e.owner)
                     && roster
@@ -120,11 +133,19 @@ impl Candidate {
                         .any(|x| admins.contains(&x.owner) && !revoked.contains(x))
                     && !revoked.contains(&e)
                     && next.insert(e) => {}
-            Repair(e) if e != self.author && roster.contains(&e) && !revoked.contains(&e) => {}
+            Repair(es)
+                if self.valid_targets(roster, es) && es.iter().all(|e| !revoked.contains(e)) => {}
             Refresh => {}
             _ => return None,
         }
         valid_roster(&next.iter().copied().collect::<Vec<_>>()).then_some(next)
+    }
+
+    fn valid_targets(&self, roster: &Roster, es: &[E]) -> bool {
+        !es.is_empty()
+            && es.len() < roster.len()
+            && es.is_sorted_by(|a, b| a < b)
+            && es.iter().all(|e| *e != self.author && roster.contains(e))
     }
 
     fn matches_removes(&self, roster: &Roster, removed: &[E], verified: &Roster) -> bool {
@@ -148,9 +169,20 @@ enum Decision {
     Install {
         selected: Box<Candidate>,
         // A withheld destination is work for the final gate, never permission.
-        held_welcome: Option<E>,
+        held_welcomes: Roster,
         unresolved_removal: bool,
     },
+}
+
+// A durable disposition for one exact signed draft. An empty outbox alone
+// establishes none of these facts. Unknown exposure uses ordinary selection.
+#[derive(Clone, Copy)]
+struct PrivateDraft {
+    signed: Candidate,
+    exclusive: bool,
+    never_handed_off: bool,
+    never_installed: bool,
+    every_route_cancelled: bool,
 }
 
 struct Round {
@@ -161,6 +193,7 @@ struct Round {
     revoked: Roster,
     local: E,
     candidates: Vec<Candidate>,
+    signed: Option<Candidate>,
     suspended: bool,
     closed: bool,
 }
@@ -173,16 +206,58 @@ impl Round {
             local,
             candidates: vec![],
             removals: vec![],
+            signed: None,
             suspended: false,
             closed: false,
         }
     }
+    // A local signature consumes the parent slot, even after cancellation.
+    fn record_signature(&mut self, c: Candidate) -> bool {
+        if c.author != self.local
+            || c.parent != self.parent
+            || self.signed.is_some()
+            || self.closed
+            || self.suspended
+        {
+            return false;
+        }
+        self.signed = Some(c);
+        self.observe(c);
+        true
+    }
+
+    fn yield_private_refresh(&mut self, draft: PrivateDraft, installed: Candidate) -> bool {
+        if self.closed
+            || self.suspended
+            || self.signed != Some(draft.signed)
+            || !draft.exclusive
+            || !draft.never_handed_off
+            || !draft.never_installed
+            || !draft.every_route_cancelled
+            || draft.signed.change != Refresh
+            || installed.change != Refresh
+            || installed.author == self.local
+            || self.candidates.len() != 2
+            || !self.candidates.contains(&draft.signed)
+            || !self.candidates.contains(&installed)
+            || !self.revoked.is_disjoint(&self.roster)
+        {
+            return false;
+        }
+        self.candidates.retain(|c| *c != draft.signed);
+        true
+    }
+
     fn observe(&mut self, item: Candidate) {
         if self.closed
             || self.suspended
             || self.parent != item.parent
             || item.apply(&self.roster, &ADMINS, &self.revoked).is_none()
         {
+            return;
+        }
+        if self.local == item.author && self.signed.is_some_and(|c| c != item) {
+            self.suspended = true;
             return;
         }
         if let Some(prior) = self.candidates.iter().find(|c| c.author == item.author) {
@@ -229,9 +304,10 @@ impl Round {
         }
         Decision::Install {
             selected: Box::new(winner),
-            held_welcome: match winner.change {
-                Add(e) | Repair(e) if winner.author == self.local => Some(e),
-                _ => None,
+            held_welcomes: if winner.author == self.local {
+                winner.change.destinations().iter().copied().collect()
+            } else {
+                Roster::new()
             },
             unresolved_removal,
         }
@@ -264,7 +340,7 @@ fn any_current_administrator_can_act_while_the_others_are_offline() {
         r.finish(true),
         Decision::Install {
             selected: Box::new(ADD),
-            held_welcome: Some(EVE),
+            held_welcomes: Roster::from([EVE]),
             unresolved_removal: false
         }
     );
@@ -292,13 +368,13 @@ fn a_person_removal_covers_all_siblings_in_one_change() {
 #[test]
 fn a_non_admin_can_only_prune_proven_withdrawals() {
     let revoked = Roster::from([AM]);
-    let prune = change(BASE, CAROL, Prune(AM), 11);
+    let prune = change(BASE, CAROL, Prune(&[AM]), 11);
     assert!(!prune.matches_removes(&initial(), &[AM], &Roster::new()));
     assert!(prune.matches_removes(&initial(), &[AM], &revoked));
     assert!(!prune.matches_removes(&initial(), &[AM, AP], &revoked));
     let after = prune.apply(&initial(), &ADMINS, &revoked).unwrap();
     assert!(after.contains(&AP) && !after.contains(&AM));
-    for op in [Evict(&[AM.owner]), Add(EVE), Prune(AP), Repair(AM)] {
+    for op in [Evict(&[AM.owner]), Add(EVE), Prune(&[AP]), Repair(&[AM])] {
         assert!(change(BASE, CAROL, op, 10)
             .apply(&initial(), &ADMINS, &revoked)
             .is_none());
@@ -312,7 +388,7 @@ fn a_non_admin_can_only_prune_proven_withdrawals() {
 fn withdrawing_the_last_administrator_permits_pruning_but_stops_admission() {
     let before = Roster::from([BOB, CAROL, DAN]);
     let withdrawn = Roster::from([BOB]);
-    let after = change(BASE, CAROL, Prune(BOB), 12)
+    let after = change(BASE, CAROL, Prune(&[BOB]), 12)
         .apply(&before, &ADMINS, &withdrawn)
         .unwrap();
     assert_eq!(after, Roster::from([CAROL, DAN]));
@@ -332,7 +408,7 @@ fn every_pending_removal_blocks_old_audience_releases() {
         r.finish(true),
         Decision::Install {
             selected: Box::new(ADD),
-            held_welcome: Some(EVE),
+            held_welcomes: Roster::from([EVE]),
             unresolved_removal: true
         }
     );
@@ -349,7 +425,7 @@ fn exact_parent_and_author_required() {
         change(BASE, EVE, Refresh, 0),
         change(BASE, AM, Evict(&[AM.owner]), 0),
         change(BASE, CAROL, Add(EVE), 0),
-        change(BASE, BOB, Repair(BOB), 0),
+        change(BASE, BOB, Repair(&[BOB]), 0),
         change(Parent { epoch: 8, ..BASE }, AM, Refresh, 0),
         change(
             Parent {
@@ -386,7 +462,7 @@ fn a_losing_add_never_releases_its_welcome() {
             r.finish(true),
             Decision::Install {
                 selected: Box::new(REMOVE),
-                held_welcome: None,
+                held_welcomes: Roster::new(),
                 unresolved_removal: false
             }
         );
@@ -405,7 +481,7 @@ fn tied_sibling_devices_are_different_authors() {
             r.finish(true),
             Decision::Install {
                 selected: Box::new(REMOVE),
-                held_welcome: None,
+                held_welcomes: Roster::new(),
                 unresolved_removal: true
             }
         );
@@ -529,4 +605,80 @@ fn compare_only_matching_group_and_epoch_after_catch_up() {
     assert_eq!(review, Review::ComparePaths);
     review.compare(current, current);
     assert_eq!(review, Review::Matched);
+}
+
+#[test]
+fn prune_and_repair_check_the_complete_target_set() {
+    let revoked = Roster::from([CAROL, C2ND]);
+    let prune = change(BASE, BOB, Prune(&[CAROL, C2ND]), 216);
+    assert!(prune.matches_removes(&initial(), &[C2ND, CAROL], &revoked));
+    for bad in [
+        &[CAROL][..],
+        &[C2ND, C2ND],
+        &[AM, CAROL],
+        &[AM, C2ND, CAROL],
+    ] {
+        assert!(!prune.matches_removes(&initial(), bad, &revoked));
+    }
+    assert!(!prune.matches_removes(&initial(), &[CAROL, C2ND], &Roster::from([CAROL])));
+    for targets in [&[][..], &[BOB], &[C2ND, CAROL], &[CAROL, CAROL], &[EVE]] {
+        for action in [Prune(targets), Repair(targets)] {
+            assert!(change(BASE, BOB, action, 218)
+                .apply(&initial(), &ADMINS, &revoked)
+                .is_none());
+        }
+    }
+    let repair = change(BASE, BOB, Repair(&[CAROL, C2ND]), 219);
+    assert!(repair.apply(&initial(), &ADMINS, &revoked).is_none());
+    assert_eq!(
+        repair.apply(&initial(), &ADMINS, &Roster::new()),
+        Some(initial())
+    );
+}
+
+#[test]
+fn only_provably_private_refresh_yields_and_the_signing_slot_stays_closed() {
+    let a = change(BASE, AM, Refresh, 201);
+    let b = change(BASE, BOB, Refresh, 202);
+    let private = PrivateDraft {
+        signed: a,
+        exclusive: true,
+        never_handed_off: true,
+        never_installed: true,
+        every_route_cancelled: true,
+    };
+    for case in 0..=6 {
+        let mut r = Round::new(AM);
+        assert!(r.record_signature(a));
+        r.observe(b);
+        let mut record = private;
+        match case {
+            0 => record.exclusive = false,
+            1 => record.never_handed_off = false,
+            2 => record.never_installed = false,
+            3 => record.every_route_cancelled = false,
+            4 => record.signed = b,
+            5 => r.observe(change(BASE, AP, Refresh, 205)),
+            _ => (),
+        }
+        let yielded = r.yield_private_refresh(record, b);
+        assert_eq!(yielded, case == 6);
+        assert!(!r.record_signature(change(BASE, AM, Refresh, 204)));
+        let Decision::Install { selected, .. } = r.finish(true) else {
+            panic!()
+        };
+        assert_eq!(*selected, if yielded { b } else { a });
+    }
+    let mut r = Round::new(AM);
+    r.record_signature(REMOVE);
+    r.observe(b);
+    assert!(!r.yield_private_refresh(
+        PrivateDraft {
+            signed: REMOVE,
+            ..private
+        },
+        b
+    ));
+    assert!(matches!(r.finish(true), Decision::Install {selected, ..} if *selected==REMOVE));
+    assert_eq!(r.removals, [REMOVE]);
 }

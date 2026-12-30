@@ -1,6 +1,6 @@
 //! C2 application checks using authenticated MLS inputs where indicated.
 //! No test here accepts an unverified network KeyPackage as a real membership.
-use super::history::{alice, replay, History, CHAT};
+use super::permissions::{reference, sample, Authority, CHAT};
 use super::*;
 use std::collections::BTreeSet;
 
@@ -14,17 +14,17 @@ impl Endpoint {
         [self.owner, self.grant].concat()
     }
 }
-fn endpoint(h: &History, at: usize) -> Endpoint {
+fn endpoint(h: &Authority, grant: HashBytes) -> Endpoint {
     Endpoint {
-        owner: h.pin.id,
-        grant: h.heads[at - 1],
+        owner: h.contact.pin.id,
+        grant,
     }
 }
-fn credential(contact: &History, e: Endpoint, leaf: &[u8], given: &[u8]) -> bool {
+fn credential(contact: &Authority, e: Endpoint, leaf: &[u8], given: &[u8]) -> bool {
     let Some(raw) = contact.signer(&e.grant, CHAT) else {
         return false;
     };
-    if contact.pin.id != e.owner || leaf.len() != 1312 {
+    if contact.contact.pin.id != e.owner || leaf.len() != 1312 {
         return false;
     }
     let key = Public::decode(&raw.try_into().unwrap());
@@ -38,6 +38,22 @@ pub(super) fn people(roster: &[Endpoint]) -> BTreeSet<HashBytes> {
     roster.iter().map(|e| e.owner).collect()
 }
 
+// The caller has verified each remaining endpoint and any group-wide holds.
+pub(super) fn content_allowed(kind: u8, admins: &[HashBytes], remaining: &[Endpoint]) -> bool {
+    if !valid_roster(remaining)
+        || !(1..=8).contains(&admins.len())
+        || !admins.is_sorted_by(|a, b| a < b)
+    {
+        return false;
+    }
+    let owners = people(remaining);
+    match kind {
+        0 => admins.len() == 2 && owners.iter().eq(admins.iter()),
+        1 => owners.len() >= 2 && admins.iter().any(|a| owners.contains(a)),
+        _ => false,
+    }
+}
+
 pub(super) fn valid_roster(roster: &[Endpoint]) -> bool {
     (1..=256).contains(&roster.len())
         && roster.is_sorted_by(|a, b| a < b)
@@ -45,15 +61,18 @@ pub(super) fn valid_roster(roster: &[Endpoint]) -> bool {
 }
 
 pub(super) fn examples(v: &Value) -> [Endpoint; 4] {
-    let raw = bytes(&v["contact"]);
-    let a = alice(&raw, 3);
-    let b = bytes(&v["bob"]);
-    let c = bytes(&v["carol"]);
+    let make = |user: &str, name: &str| {
+        let raw = bytes(&v[user]);
+        let authority = sample(v, &raw, 1, &[name]);
+        let grant = reference(v, name);
+        assert!(authority.signer(&grant, CHAT).is_some());
+        endpoint(&authority, grant)
+    };
     [
-        endpoint(&a, 2),
-        endpoint(&a, 3),
-        endpoint(&replay(&b).unwrap(), 2),
-        endpoint(&replay(&c).unwrap(), 2),
+        make("contact", "mac"),
+        make("contact", "phone"),
+        make("bob", "bob"),
+        make("carol", "tablet"),
     ]
 }
 
@@ -71,9 +90,9 @@ fn seven_independent_44_leaves_certified_by_65_signers() {
     let ab = bytes(&v["contact"]);
     let bb = bytes(&v["bob"]);
     let cb = bytes(&v["carol"]);
-    let a = alice(&ab, 3);
-    let b = replay(&bb).unwrap();
-    let c = replay(&cb).unwrap();
+    let a = sample(&v, &ab, 1, &["mac", "phone"]);
+    let b = sample(&v, &bb, 1, &["bob"]);
+    let c = sample(&v, &cb, 1, &["tablet"]);
     let mut keys = BTreeSet::new();
     assert_eq!(CREDENTIAL, 3503);
     for (i, (h, e)) in [
@@ -103,7 +122,7 @@ fn seven_independent_44_leaves_certified_by_65_signers() {
             &leaf,
             &bytes(&v["credentials"][(i + 1) % 7])
         ));
-        assert!(!credential(h, e, &h.owner[..1312], &cert));
+        assert!(!credential(h, e, &h.contact.owner[..1312], &cert));
     }
 }
 
@@ -112,8 +131,17 @@ fn a_withdrawal_stops_only_its_device_in_all_chats() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
     let [mac, phone, _, _] = examples(&v);
-    let before = alice(&raw, 6);
-    let after = alice(&raw, 7);
+    let before = sample(&v, &raw, 1, &["mac", "phone"]);
+    let after = sample(&v, &raw, 1, &["phone", "mac", "withdrawMac"]);
+    // This owner has an unchanged public contact. The withdrawal is private.
+    assert_eq!(before.contact.pin, after.contact.pin);
+    let unshared = sample(&v, &raw, 1, &["phone"]);
+    assert!(!credential(
+        &unshared,
+        mac,
+        &leaf(64),
+        &bytes(&v["credentials"][0])
+    ));
     let mac_key = leaf(64);
     let cc = bytes(&v["credentials"][0]);
     assert!(credential(&before, mac, &mac_key, &cc));
@@ -127,7 +155,7 @@ fn a_withdrawal_stops_only_its_device_in_all_chats() {
             &bytes(&v["credentials"][i])
         ));
     }
-    let retired = alice(&raw, 11);
+    let retired = sample(&v, &raw, 4, &["phone"]);
     assert!(!credential(
         &retired,
         phone,
@@ -138,11 +166,15 @@ fn a_withdrawal_stops_only_its_device_in_all_chats() {
 
 #[test]
 fn owners_and_document_only_grants_cannot_certify_a_leaf() {
-    let raw = bytes(&fixtures()["contact"]);
+    let v = fixtures();
+    let raw = bytes(&v["contact"]);
     let key = leaf(90);
-    for (n, seed) in [(1, 1), (9, 21)] {
-        let state = alice(&raw, n);
-        let e = endpoint(&state, n);
+    let state = sample(&v, &raw, 1, &["replacement"]);
+    for (grant, seed) in [
+        (state.contact.heads[0], 1),
+        (reference(&v, "replacement"), 21),
+    ] {
+        let e = endpoint(&state, grant);
         let cert = sign_test(
             seed,
             "mls-leaf",
@@ -165,18 +197,24 @@ fn approval_is_bound_to_group_owner_exact_key_and_grant() {
     let [mac, phone, _, _] = examples(&v);
     let group = context(&v).group;
     let key = signing(4).encode();
-    let approved = |g: HashBytes, h: &History, e: Endpoint| {
+    let approved = |g: HashBytes, h: &Authority, e: Endpoint| {
         g == group
             && mac == e
-            && h.pin.id == e.owner
-            && h.owner == signing(1).encode().as_slice()
+            && h.contact.pin.id == e.owner
+            && h.contact.owner == signing(1).encode().as_slice()
             && h.signer(&e.grant, CHAT) == Some(key.as_slice())
     };
-    assert!(approved(group, &alice(&raw, 2), mac));
-    assert!(approved(group, &alice(&raw, 6), mac));
-    assert!(!approved(group, &alice(&raw, 6), phone));
-    assert!(!approved([7; 48], &alice(&raw, 6), mac));
-    assert!(!approved(group, &alice(&raw, 7), mac));
+    let known = sample(&v, &raw, 1, &["mac"]);
+    let extended = sample(&v, &raw, 2, &["mac", "phone"]);
+    assert!(approved(group, &known, mac));
+    assert!(approved(group, &extended, mac));
+    assert!(!approved(group, &extended, phone));
+    assert!(!approved([7; 48], &extended, mac));
+    assert!(!approved(
+        group,
+        &sample(&v, &raw, 2, &["mac", "withdrawMac"]),
+        mac
+    ));
 }
 
 #[derive(Clone, Debug)]
@@ -306,7 +344,9 @@ impl Offer {
         match (self.intent, kind) {
             (5, 0 | 1) => {
                 self.roster == parents
-                    && (kind == 1 || before == founders)
+                    // A paused direct chat can repair a continuing leaf. Content
+                    // remains blocked until both founders are back.
+                    && (kind == 1 || (!before.is_empty() && before.is_subset(&founders)))
                     && self.replacements.contains(&target)
                     && self
                         .replacements
@@ -725,4 +765,52 @@ fn replacement_binds_the_exact_set_even_when_the_audience_is_unchanged() {
     }
     o.intent = 3;
     assert!(o.binding().is_none());
+}
+
+#[test]
+fn preflight_for_maintenance_during_a_direct_pause() {
+    let v = fixtures();
+    let [mac, phone, bob, outsider] = examples(&v);
+    let (mut offer, _) = offers(&v).remove(1);
+    offer.epoch = 3;
+    offer.transcript = [6; 48];
+    offer.nonce = [74; 32];
+    offer.intent = 5;
+    offer.replacements = vec![phone];
+    let current = sorted(vec![mac, phone]);
+    offer.roster = current.clone();
+    let maintenance = offer.valid(&current, 0, &offer.binding().unwrap());
+    assert!(maintenance);
+    assert!(!content_allowed(0, &offer.policy.admins, &current));
+    assert!(!content_allowed(1, &offer.policy.admins, &current));
+    let mut two = offer.clone();
+    two.roster = sorted(vec![mac, phone, bob]);
+    assert!(two.valid(&two.roster, 0, &two.binding().unwrap()));
+    let mut unrelated = offer.clone();
+    unrelated.roster = sorted(vec![mac, phone, outsider]);
+    assert!(!unrelated.valid(&unrelated.roster, 0, &unrelated.binding().unwrap()));
+    let mut wrong = offer.clone();
+    wrong.replacements.push(mac);
+    wrong.replacements.sort();
+    assert!(!wrong.valid(&current, 0, &wrong.binding().unwrap()));
+    let replacement = Endpoint {
+        owner: bob.owner,
+        grant: [88; 48],
+    };
+    let mut restore = offer.clone();
+    restore.intent = 3;
+    restore.replacements.clear();
+    restore.nonce = [75; 32];
+    restore.target = replacement;
+    restore.roster = sorted(vec![mac, phone, replacement]);
+    assert!(restore.valid(&current, 0, &restore.binding().unwrap()));
+    assert!(content_allowed(0, &restore.policy.admins, &restore.roster));
+    let wrong_pair = sorted(vec![phone, outsider]);
+    assert!(!content_allowed(0, &restore.policy.admins, &wrong_pair));
+    assert!(!content_allowed(1, &[bob.owner], &wrong_pair));
+    let mut expand = offers(&v).remove(2).0;
+    expand.initiator = mac;
+    expand.committer = phone;
+    expand.roster = unrelated.roster;
+    assert!(!expand.valid(&current, 0, &expand.binding().unwrap()));
 }

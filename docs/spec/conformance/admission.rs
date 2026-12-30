@@ -232,12 +232,14 @@ enum Journal {
     Reserved(Join),
     Prepared(Join), // same-ID old instance closed, before first provider use
     Spent(Join),
+    CancelledAfterExpiry(Join), // certified unused and then durably cancelled
     Joined(Join),
 }
 #[derive(Debug, PartialEq, Eq)]
 enum Storage {
     Unused,
     Consumed,
+    ErasedUnused(Box<Join>), // exact protected erasure confirmation after cancellation
     Installed(Box<Join>),
     Unknown,
 }
@@ -261,7 +263,11 @@ fn resume(
     use Journal::*;
     use Next::*;
     use Storage::*;
-    let (Reserved(bound) | Prepared(bound) | Spent(bound) | Joined(bound)) = journal;
+    let (Reserved(bound)
+    | Prepared(bound)
+    | Spent(bound)
+    | CancelledAfterExpiry(bound)
+    | Joined(bound)) = journal;
     if bound != wanted || !permitted || (old_live && !matches!(journal, Reserved(_))) {
         return Hold;
     }
@@ -269,6 +275,7 @@ fn resume(
         (Reserved(_), Unused) => CloseAndPrepare,
         (Prepared(_), Unused) => StageExact,
         (Prepared(_) | Spent(_), Consumed) => Reconcile,
+        (CancelledAfterExpiry(_), ErasedUnused(op)) if **op == wanted => Reconcile,
         (Prepared(_), Installed(confirmed)) if **confirmed == wanted => CompleteOnce,
         (Joined(_), Installed(confirmed)) if **confirmed == wanted => AlreadyJoined,
         _ => Hold,
@@ -429,7 +436,7 @@ pub(crate) struct ClosedReplacement {
     requester: Endpoint,
     sponsor: Endpoint,
     exchange: [u8; 32],
-    spent: HashBytes,
+    retired_package: HashBytes,
     result: [u8; 56],
 }
 
@@ -448,7 +455,7 @@ impl ClosedReplacement {
             && self.sponsor == sponsor
             && self.result == source
             && self.exchange != exchange
-            && self.spent != package
+            && self.retired_package != package
     }
 }
 
@@ -467,13 +474,30 @@ struct Interruption {
 }
 
 impl Interruption {
+    // Under exclusive custody, retire the exact still-unused package. A
+    // durable cancellation must precede erasure. Neither licenses a retry.
+    fn cancel_expired(&mut self, bound: Join, expires: u64, now: Option<u64>) -> bool {
+        if bound != self.operation
+            || self.journal != Journal::Prepared(bound)
+            || !self.exclusive
+            || !self.old_closed
+            || self.store != Storage::Unused
+            || now.is_none_or(|t| t < expires)
+        {
+            return false;
+        }
+        self.journal = Journal::CancelledAfterExpiry(bound);
+        true
+    }
+
     fn reconcile(&self) -> Option<ClosedReplacement> {
         let op = self.operation;
         if self.requester == self.sponsor
             || !self.exclusive
             || !self.old_closed
             || self.confirmed != Some(op)
-            || self.journal != Journal::Spent(op)
+            || !(self.journal == Journal::Spent(op)
+                || self.journal == Journal::CancelledAfterExpiry(op))
             || resume(self.journal, &self.store, op, false, true) != Next::Reconcile
         {
             return None;
@@ -483,7 +507,7 @@ impl Interruption {
             requester: self.requester,
             sponsor: self.sponsor,
             exchange: self.exchange,
-            spent: op.package,
+            retired_package: op.package,
             result: op.result,
         })
     }
@@ -520,10 +544,13 @@ pub(crate) fn checked_closure(
     requester: Endpoint,
     sponsor: Endpoint,
     result: [u8; 56],
+    expired_unused: bool,
 ) -> ClosedReplacement {
-    interrupted(group, requester, sponsor, result)
-        .reconcile()
-        .unwrap()
+    let mut i = interrupted(group, requester, sponsor, result);
+    if expired_unused {
+        cancel_and_erase(&mut i);
+    }
+    i.reconcile().unwrap()
 }
 
 #[test]
@@ -548,6 +575,134 @@ fn continuation_needs_positive_local_and_independent_installation_records() {
                 })
             }
         }
+        assert!(i.reconcile().is_none());
+    }
+}
+
+#[test]
+fn expiry_alone_never_permits_a_fresh_operation() {
+    let [a, _, b, _] = crate::chat::examples(&fixtures());
+    let mut i = interrupted([1; 48], b, a, [2; 56]);
+    i.journal = Journal::Prepared(i.operation);
+    i.store = Storage::Unused;
+    let before = resume(i.journal, &i.store, i.operation, false, true);
+    assert_eq!(before, Next::StageExact);
+    let expired = resume(i.journal, &i.store, i.operation, false, false);
+    assert_eq!(expired, Next::Hold);
+    let resolved = i.reconcile().is_some();
+    assert!(!resolved);
+    // The ordinary consumed case remains distinct. Uncertain use is always held.
+    i.store = Storage::Unknown;
+    assert!(i.reconcile().is_none());
+    i.store = Storage::Consumed;
+    i.journal = Journal::Spent(i.operation);
+    assert!(i.reconcile().is_some());
+}
+
+#[test]
+fn paused_direct_deadlines() {
+    let expired = Some(Lifetime { start: 11, end: 70 });
+    let refreshed = Some(Lifetime {
+        start: 66,
+        end: 180,
+    });
+    let new_founder = Some(Lifetime {
+        start: 72,
+        end: 190,
+    });
+    // Adding the returning owner would carry the expired sibling forward.
+    assert_eq!(join_deadline(&[None, expired, new_founder], Some(75)), None);
+    assert_eq!(join_deadline(&[None, refreshed], Some(75)), Some(180));
+    assert_eq!(
+        join_deadline(&[None, refreshed, new_founder], Some(75)),
+        Some(180)
+    );
+}
+
+// Hypothetical durable statements are inputs to this test. The test cannot
+// establish erasure, storage freshness, consent or noninstallation in real life.
+fn retired(requester: Endpoint, sponsor: Endpoint) -> Interruption {
+    let mut i = interrupted([1; 48], requester, sponsor, [2; 56]);
+    cancel_and_erase(&mut i);
+    i
+}
+#[test]
+fn two_distinct_terminal_reasons_one_reconciliation() {
+    let [a, _, b, _] = crate::chat::examples(&fixtures());
+    let checked = retired(b, a);
+    let next = checked.reconcile().unwrap();
+    let op = checked.operation;
+    assert!(next.permits_fresh(op.group, b, a, op.result, [12; 32], [13; 48]));
+    assert!(!next.permits_fresh(op.group, b, a, op.result, checked.exchange, [13; 48]));
+    assert!(!next.permits_fresh(op.group, b, a, op.result, [12; 32], op.package));
+    assert!(!next.permits_fresh(op.group, b, a, [1; 56], [12; 32], [13; 48]));
+    assert_eq!(
+        resume(checked.journal, &checked.store, op, true, true),
+        Next::Hold
+    );
+    assert_eq!(
+        resume(checked.journal, &checked.store, op, false, false),
+        Next::Hold
+    );
+    let stale = Join {
+        revision: op.revision - 1,
+        ..op
+    };
+    for choice in 0..12 {
+        let mut i = retired(b, a);
+        match choice {
+            0 => i.old_closed = false,
+            1 => i.exclusive = false,
+            2 => i.confirmed = None,
+            3 => i.confirmed = Some(stale),
+            4 => i.journal = Journal::Prepared(op),
+            5 => i.journal = Journal::Spent(op),
+            6 => i.journal = Journal::CancelledAfterExpiry(stale),
+            7 => i.store = Storage::ErasedUnused(Box::new(stale)),
+            8 => i.store = Storage::Unused,
+            9 => i.store = Storage::Unknown,
+            10 => i.store = Storage::Consumed,
+            _ => i.store = Storage::Installed(Box::new(op)),
+        }
+        assert!(i.reconcile().is_none());
+    }
+}
+
+fn cancel_and_erase(i: &mut Interruption) {
+    i.journal = Journal::Prepared(i.operation);
+    i.store = Storage::Unused;
+    assert!(i.cancel_expired(i.operation, 100, Some(100)));
+    // Simulate a restart before the protected store confirms erasure.
+    assert!(i.reconcile().is_none());
+    assert_eq!(
+        resume(i.journal, &i.store, i.operation, false, true),
+        Next::Hold
+    );
+    i.store = Storage::ErasedUnused(Box::new(i.operation));
+}
+
+#[test]
+fn cancellation_needs_proof_for_the_exact_closed_operation() {
+    let [a, _, b, _] = crate::chat::examples(&fixtures());
+    for case in 0..10 {
+        let mut i = interrupted([1; 48], b, a, [2; 56]);
+        i.journal = Journal::Prepared(i.operation);
+        i.store = Storage::Unused;
+        let mut bound = i.operation;
+        let mut now = Some(101);
+        match case {
+            0 => i.old_closed = false,
+            1 => i.exclusive = false,
+            2 => i.store = Storage::Unknown,
+            3 => i.store = Storage::Installed(Box::new(bound)),
+            4 => i.store = Storage::Consumed,
+            5 => now = None,
+            6 => now = Some(99),
+            7 => bound.revision -= 1,
+            8 => bound.package = [1; 48],
+            _ => i.journal = Journal::Reserved(bound),
+        }
+        assert!(!i.cancel_expired(bound, 100, now));
         assert!(i.reconcile().is_none());
     }
 }

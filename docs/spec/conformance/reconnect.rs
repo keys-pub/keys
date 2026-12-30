@@ -130,6 +130,10 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
             .get(&(c.parent, c.author, c.content))
             .unwrap_or(revoked)
     };
+    // Keep checked snapshots for former settlement points on every supplied
+    // path. A selected-path snapshot is still required to carry a conclusion.
+    let old_points: BTreeSet<_> = ledger.settled.values().copied().collect();
+    let mut historical = BTreeMap::new();
     let mut edges = BTreeMap::new();
     let mut known = BTreeMap::new();
     let mut evidence = BTreeSet::new();
@@ -186,6 +190,9 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
                 at_split = roster.clone()
             }
             tip = advance(item).ok_or(Hold::MissingEvidence)?;
+            if old_points.contains(&tip) {
+                historical.entry(tip).or_insert_with(|| roster.clone());
+            }
         }
         if tip != p.advertised {
             return Err(Hold::MissingEvidence);
@@ -284,7 +291,22 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
             let subject = proof.subject;
             excluded.insert(subject);
             let absent = |r: &Roster| r.iter().all(|x| x.owner != subject);
-            let checkpoint = ledger.settled.get(&proof).copied();
+            let mut checkpoint = ledger.settled.get(&proof).copied();
+            if let Some(old) = checkpoint.filter(|p| !snapshots.contains_key(p)) {
+                // Require a complete authenticated action and the exact old
+                // result. Keep the original record. A prior conclusion cannot
+                // establish absence or authorize a return on another path.
+                let old_roster = historical.get(&old).ok_or(Hold::MissingEvidence)?;
+                if !fully_checked || !absent(old_roster) {
+                    return Err(Hold::MissingEvidence);
+                }
+                if entries.contains_key(&subject)
+                    || ledger.returns.iter().any(|(e, _)| e.owner == subject)
+                {
+                    return Err(Hold::ReviewReturn);
+                }
+                checkpoint = None;
+            }
             if let Some(at) = checkpoint {
                 if !absent(snapshots.get(&at).ok_or(Hold::MissingEvidence)?) {
                     return Err(Hold::ReviewReturn);
@@ -428,7 +450,7 @@ fn a_losing_branch_carries_a_withdrawal_even_without_a_prune() {
     assert_eq!(p.pending, revoked);
     assert!(p.remaining.contains(&AP));
     assert!(!p.continuous.contains(&AM));
-    let done = [local[0], change(p.preferred, CAROL, Prune(AM), 23)];
+    let done = [local[0], change(p.preferred, CAROL, Prune(&[AM]), 23)];
     let applied = plan(&[path(&done), path(&remote)], &revoked, &Ledger::default()).unwrap();
     assert!(applied.pending.is_empty() && !applied.remaining.contains(&AM));
     assert_eq!(decide(&[path(&done), path(&remote)]), Err(Hold::Authority)); // missing proof
@@ -437,7 +459,7 @@ fn a_losing_branch_carries_a_withdrawal_even_without_a_prune() {
 #[test]
 fn a_losing_prune_and_winning_eviction_both_take_effect() {
     let a = [REMOVE];
-    let b = [change(BASE, DAN, Prune(AP), 24)];
+    let b = [change(BASE, DAN, Prune(&[AP]), 24)];
     let p = plan(
         &[path(&a), path(&b)],
         &Roster::from([AP]),
@@ -531,7 +553,7 @@ fn incomplete_evidence_or_a_conflicting_readmission_does_not_choose_a_fallback()
 #[test]
 fn evidence_present_on_only_one_side_still_holds_new_sends() {
     let a = [ADD];
-    let b = [change(BASE, AP, Repair(CAROL), 10)];
+    let b = [change(BASE, AP, Repair(&[CAROL]), 10)];
     let p = plan(
         &[path(&a), path(&b)],
         &Roster::new(),
@@ -759,7 +781,7 @@ fn a_shared_admission_predates_the_losing_removal() {
 #[test]
 fn historical_and_current_grant_views() {
     let early = change(BASE, AM, Refresh, 60);
-    let later = change(advance(early).unwrap(), BOB, Prune(AM), 61);
+    let later = change(advance(early).unwrap(), BOB, Prune(&[AM]), 61);
     let prefix = early.apply(&initial(), &ADMINS, &Roster::new()).unwrap();
     let closed = Roster::from([AM]);
     let end = later.apply(&prefix, &ADMINS, &closed).unwrap();
@@ -790,8 +812,8 @@ fn historical_and_current_grant_views() {
 fn one_or_two_independent_admin_owners() {
     let revoked = Roster::from([AM, AP]);
     let fresh = e(1, 23);
-    let first = change(BASE, CAROL, Prune(AM), 72);
-    let other = change(advance(first).unwrap(), CAROL, Prune(AP), 73);
+    let first = change(BASE, CAROL, Prune(&[AM]), 72);
+    let other = change(advance(first).unwrap(), CAROL, Prune(&[AP]), 73);
     let offer = change(advance(other).unwrap(), BOB, Add(fresh), 74);
     for separate in [false, true] {
         let admins = if separate { &ADMINS[..] } else { &ADMINS[..1] };
@@ -891,8 +913,8 @@ fn bounded_recovery_data_still_needs_a_separate_prune_route() {
     assert_eq!(p.prune, revoked);
     let mut r = initial();
     let mut at = BASE;
-    for (label, e) in [AM, AP, BOB].into_iter().enumerate() {
-        let c = change(at, CAROL, Prune(e), 110 + label as u8);
+    for (label, targets) in [&[AM], &[AP], &[BOB]].into_iter().enumerate() {
+        let c = change(at, CAROL, Prune(targets), 110 + label as u8);
         r = c.apply(&r, &ADMINS, &revoked).unwrap();
         at = advance(c).unwrap();
     }
@@ -930,5 +952,139 @@ fn overlapping_memberships_and_incomplete_side_evidence_stay_on_hold() {
     assert_eq!(
         plan(&[path(&selected), path(&[ADD])], &Roster::new(), &l),
         Err(Hold::ReviewReturn)
+    );
+}
+
+// Start with decisions persisted independently on each installed branch.
+const SETS: [&[Id]; 3] = [&[CAROL.owner], &[DAN.owner], &[CAROL.owner, DAN.owner]];
+fn saved(p: &[Candidate]) -> Ledger {
+    let previous = decide(&[path(p)]).unwrap();
+    assert!(previous.outstanding.is_empty() && previous.pending.is_empty());
+    Ledger {
+        settled: previous.settled,
+        ..Ledger::default()
+    }
+}
+#[test]
+fn reconnect_starting_with_each_actual_prior_decision() {
+    let mut seen = 0;
+    for a_targets in SETS {
+        for b_targets in SETS {
+            let a = [change(BASE, AM, Evict(a_targets), 204)];
+            let b = [change(BASE, BOB, Evict(b_targets), 205)];
+            let left = saved(&a);
+            let right = saved(&b);
+            let views = [path(&a), path(&b)];
+            let expected = decide(&views).unwrap();
+            assert_eq!(expected.preferred, advance(a[0]).unwrap());
+            for both in [views, [views[1], views[0]]] {
+                assert_eq!(plan(&both, &Roster::new(), &left).unwrap(), expected);
+                let after = plan(&both, &Roster::new(), &right);
+                assert_eq!(after.unwrap(), expected);
+                // Evidence and topology are fixed. Only the prior local state varied.
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 18);
+}
+#[test]
+fn settle_again_on_the_selected_installed_path_only() {
+    let b = [change(BASE, BOB, Evict(&[DAN.owner]), 205)];
+    let old = saved(&b);
+    let a = [
+        REMOVE,
+        change(advance(REMOVE).unwrap(), AM, Evict(&[DAN.owner]), 206),
+    ];
+    let both = [path(&a), path(&b)];
+    let expected = decide(&both).unwrap();
+    assert!(expected.outstanding.is_empty() && expected.pending.is_empty());
+    assert_eq!(expected.remaining, Roster::from([AM, AP, BOB]));
+    assert_eq!(expected.settled[&removal(b[0])], advance(a[1]).unwrap());
+    let got = plan(&both, &Roster::new(), &old);
+    assert_eq!(got.unwrap(), expected);
+    // Without proof of the old settlement, retain the conservative stop.
+    assert_eq!(
+        plan(&[path(&a)], &Roster::new(), &old),
+        Err(Hold::MissingEvidence)
+    );
+}
+
+#[test]
+fn never_move_an_approval_or_accept_an_unsupported_old_point() {
+    let old_b = change(BASE, BOB, Evict(&[DAN.owner]), 205);
+    let old_at = advance(old_b).unwrap();
+    let mut old = saved(&[old_b]);
+    let restored = change(old_at, BOB, Add(DAN), 209);
+    let wrong = change(BASE, AP, Refresh, 218);
+    let both = [path(&[REMOVE]), path(std::slice::from_ref(&old_b))];
+    old.returns.insert((DAN, advance(restored).unwrap()));
+    assert!(plan(&both, &Roster::new(), &old).is_err());
+    let prior = [old_b, restored];
+    assert!(plan(&[path(&[REMOVE]), path(&prior)], &Roster::new(), &old).is_err());
+    old.returns.clear();
+    let concurrent = [
+        REMOVE,
+        change(advance(REMOVE).unwrap(), AM, Add(e(4, 52)), 220),
+    ];
+    assert!(plan(&[path(&concurrent), both[1]], &Roster::new(), &old).is_err());
+    old.settled.insert(removal(old_b), advance(wrong).unwrap());
+    assert!(plan(&[both[0], both[1], path(&[wrong])], &Roster::new(), &old).is_err());
+    assert!(plan(&both, &Roster::new(), &old).is_err());
+}
+
+// Carry the original evidence through cleanup, an explicit return, then
+// replay. Local installation and verified human decisions are fixture inputs.
+#[test]
+fn a_new_accepted_settlement_survives_later_approved_return_and_replay() {
+    let b = [change(BASE, BOB, Evict(&[DAN.owner]), 205)];
+    let original = saved(&b);
+    let old = removal(b[0]);
+    let both = [path(&[REMOVE]), path(&b)];
+    let work = plan(&both, &Roster::new(), &original).unwrap();
+    assert_eq!(work.pending, Roster::from([DAN]));
+    assert_eq!(work.outstanding, BTreeSet::from([old]));
+    assert!(!work.settled.contains_key(&old));
+    let complete = change(advance(REMOVE).unwrap(), AM, Evict(&[DAN.owner]), 206);
+    let kept = [REMOVE, complete];
+    let accepted = plan(&[path(&kept), path(&b)], &Roster::new(), &original).unwrap();
+    assert!(accepted.pending.is_empty() && accepted.outstanding.is_empty());
+    assert_ne!(original.settled[&old], accepted.settled[&old]);
+    let mut current = Ledger {
+        settled: accepted.settled,
+        ..Ledger::default()
+    };
+    let back = change(advance(complete).unwrap(), AM, Add(DAN), 208);
+    let joined = [REMOVE, complete, back];
+    let branches = [path(&joined), path(&b)];
+    assert_eq!(
+        plan(&branches, &Roster::new(), &current),
+        Err(Hold::ReviewReturn)
+    );
+    current.returns.insert((DAN, advance(back).unwrap()));
+    let approved = plan(&branches, &Roster::new(), &current).unwrap();
+    assert!(approved.remaining.contains(&DAN));
+    assert!(!approved.continuous.contains(&DAN));
+    current.pending.insert(old);
+    let after = plan(&[branches[1], branches[0]], &Roster::new(), &current).unwrap();
+    assert_eq!(approved, after);
+    assert!(after.pending.is_empty());
+}
+
+#[test]
+fn a_later_verified_completion_on_the_other_path_is_historical_only() {
+    let lost = change(BASE, BOB, Evict(&[DAN.owner]), 201);
+    let branch = [lost, change(advance(lost).unwrap(), BOB, Refresh, 202)];
+    let journal = saved(&branch);
+    let before = journal.settled.clone();
+    let both = [path(&[REMOVE]), path(&branch)];
+    let fresh = plan(&both, &Roster::new(), &journal).unwrap();
+    assert_eq!(fresh.pending, Roster::from([DAN]));
+    assert_eq!(fresh.outstanding, BTreeSet::from([removal(lost)]));
+    assert_eq!(journal.settled, before);
+    let incomplete = [both[0], path(&branch[..1])];
+    assert_eq!(
+        plan(&incomplete, &Roster::new(), &journal),
+        Err(Hold::MissingEvidence)
     );
 }

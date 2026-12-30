@@ -101,32 +101,48 @@ let owner = try TestSigner(1), mac = try TestSigner(4), phone = try TestSigner(1
 let alice = identity(owner)
 var a = try Chain(owner)
 let g0 = a.previous
-let challenge = pack(keyID(mac), Data([i2]), alice, number(2), g0, Data([3]), seed(3))
+// Private statements are never appended to a contact. The grant reference
+// covers the signed input, so a second valid signature has the same meaning.
+func permission(_ owner: TestSigner, _ kind: UInt8, _ arg: Data) throws -> Data {
+    try sign("permission", owner, pack(identity(owner), Data([i2, kind]), arg))
+}
+func grant(_ signed: Data) -> Data { hash(domain("grant") + signed.dropLast(3309)) }
+func device(_ owner: TestSigner, _ key: TestSigner, _ rights: UInt8) throws -> Data {
+    try permission(owner, 1, Data([rights]) + key.publicKey)
+}
+func archiveGrant(_ owner: TestSigner, _ custodian: Data, _ keySeed: UInt8) throws -> Data {
+    try permission(owner, 2, Data([a2]) + custodian + recipient(keySeed).rawRepresentation)
+}
+let challenge = pack(keyID(mac), Data([i2]), alice, number(1), g0, Data([3]), seed(3))
 let proof = try sign("enroll", mac, challenge)
-let gm = try a.issue(2, Data([3]) + mac.publicKey)
-let gp = try a.issue(2, Data([2]) + phone.publicKey)
-try a.issue(7, Data([a2]) + gm + recipient(5).rawRepresentation)
-let recovery = try a.issue(7, Data([a2]) + g0 + recipient(20).rawRepresentation)
+let macGrant = try device(owner, mac, 3), phoneGrant = try device(owner, phone, 2)
+let gm = grant(macGrant), gp = grant(phoneGrant)
+let linked = try archiveGrant(owner, gm, 5)
+let recovery = try archiveGrant(owner, g0, 20)
 
 let bobOwner = try TestSigner(14), bobDevice = try TestSigner(17)
 let bob = identity(bobOwner)
-var b = try Chain(bobOwner)
-let gb = try b.issue(2, Data([3]) + bobDevice.publicKey)
-try b.issue(7, Data([a2]) + gb + recipient(18).rawRepresentation)
+let b = try Chain(bobOwner)
+let bobGrant = try device(bobOwner, bobDevice, 3)
+let gb = grant(bobGrant)
 let carolOwner = try TestSigner(30), tablet = try TestSigner(31)
 let carol = identity(carolOwner)
-var c = try Chain(carolOwner)
-let gc = try c.issue(2, Data([2]) + tablet.publicKey)
+let c = try Chain(carolOwner)
+let tabletGrant = try device(carolOwner, tablet, 2)
+let gc = grant(tabletGrant)
+let privateExamples: [String: Data] = try [
+    "mac": macGrant, "phone": phoneGrant, "linked": linked, "recovery": recovery,
+    "withdrawMac": permission(owner, 3, gm), "replacement": device(owner, TestSigner(21), 1),
+    "withdrawRecovery": permission(owner, 3, grant(recovery)), "bob": bobGrant,
+    "bobArchive": archiveGrant(bobOwner, gb, 18), "tablet": tabletGrant
+]
 
-let opening = pack(seed(44), carol, number(2), gc, field("orchard"), field("carol"))
+let opening = pack(seed(44), carol, number(1), c.previous, field("orchard"), field("carol"))
 let endorsement = hash(pack(domain("introduction"), alice, Data([i2]), opening))
 try a.issue(9, endorsement)
 let intro = pack(Data([i2]), size(a.contact.count), a.contact, size(c.contact.count), c.contact,
                  shortNumber(opening.count), opening)
-try a.issue(6, gm)
 try a.issue(10, endorsement)
-try a.issue(2, Data([1]) + TestSigner(21).publicKey)
-try a.issue(8, recovery)
 try a.issue(3, Data())
 
 // A separate owner history with synthetic accounts and no network I/O.
@@ -141,7 +157,6 @@ func claimExamples() throws -> [String: Any] {
     let commits = openings.map { hash(domain("claim") + id + Data([i2]) + $0) }
     var chain = try Chain(signer)
     for entry in commits.prefix(3) { try chain.issue(4, entry) }
-    try chain.issue(2, Data([3]) + TestSigner(43).publicKey)
     try chain.issue(5, commits[0])
     try chain.issue(4, commits[3])
     try chain.issue(3, Data())
@@ -259,6 +274,7 @@ let examples: [String:Any] = try [
     "signerID": keyID(mac).base64EncodedString(),
     "identity": alice.base64EncodedString(),
     "contact": a.contact.base64EncodedString(),
+    "permissions": privateExamples.mapValues { $0.base64EncodedString() },
     "heads": a.heads.map { $0.base64EncodedString() },
     "bob": b.contact.base64EncodedString(), "carol": c.contact.base64EncodedString(),
     "proof": proof.base64EncodedString(),

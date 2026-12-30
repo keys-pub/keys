@@ -74,7 +74,7 @@ fn complete(
         )
         || c.parent != r.target
         || c.author != r.sponsor
-        || c.change != Repair(r.requester)
+        || !matches!(c.change, Repair(targets) if targets == [r.requester])
         || result.signer != r.sponsor
         || result.package != r.package
         || advance(c)? != result.welcome
@@ -106,7 +106,7 @@ fn fresh_join_may_have_a_lower_epoch_but_never_reinstalls_a_discarded_state() {
         .unwrap()
         .binding()
         .unwrap();
-    let transition = change(r.target, AM, Repair(BOB), 23);
+    let transition = change(r.target, AM, Repair(&[BOB]), 23);
     let result = ResultView {
         transition,
         welcome: advance(transition).unwrap(),
@@ -142,11 +142,11 @@ fn fresh_join_may_have_a_lower_epoch_but_never_reinstalls_a_discarded_state() {
             ..result
         },
         ResultView {
-            transition: change(r.source, AM, Repair(BOB), 23),
+            transition: change(r.source, AM, Repair(&[BOB]), 23),
             ..result
         },
         ResultView {
-            transition: change(r.target, AM, Repair(CAROL), 23),
+            transition: change(r.target, AM, Repair(&[CAROL]), 23),
             ..result
         },
         ResultView {
@@ -527,7 +527,7 @@ pub(super) fn example_offer() -> Offer {
 
 #[test]
 fn only_a_fresh_reviewed_replacement_can_follow_a_closed_one() {
-    let prev = advance(change(BASE, AM, Repair(AP), 131)).unwrap();
+    let prev = advance(change(BASE, AM, Repair(&[AP]), 131)).unwrap();
     let r = Reservation {
         source: prev,
         target: prev,
@@ -536,42 +536,45 @@ fn only_a_fresh_reviewed_replacement_can_follow_a_closed_one() {
         exchange: [11; 32],
         package: [12; 48],
     };
-    let mut a = approved(r, &Roster::from([AP]));
-    a.proof = Route::AfterClosure(Box::new(crate::transition::admission::checked_closure(
-        prev.group,
-        AP,
-        AM,
-        super::decisions::point(prev),
-    )));
-    let proposals = [Inline::RemoveLeaf(AP), Inline::BoundPackage(AP, r.package)];
-    assert!(replacement(
-        &[a.clone()],
-        &initial(),
-        &initial(),
-        &proposals,
-        true
-    ));
-    for condition in 0..10 {
-        let mut invalid = a.clone();
-        match condition {
-            0 => invalid.r.exchange = [9; 32],
-            1 => invalid.r.package = [7; 48],
-            2 => invalid.r.source.transcript = [99; 48],
-            3 => invalid.r.sponsor = BOB,
-            4 => invalid.r.requester = e(1, 72),
-            5 => invalid.r.target.group = [9; 48],
-            6 => invalid.reviewed_by_both = false,
-            7 => invalid.signer_authorized = false,
-            8 => invalid.r.source.epoch += 1,
-            _ => invalid.r.source.group = [11; 48],
+    for expired_unused in [false, true] {
+        let mut a = approved(r, &Roster::from([AP]));
+        a.proof = Route::AfterClosure(Box::new(crate::transition::admission::checked_closure(
+            prev.group,
+            AP,
+            AM,
+            super::decisions::point(prev),
+            expired_unused,
+        )));
+        let proposals = [Inline::RemoveLeaf(AP), Inline::BoundPackage(AP, r.package)];
+        assert!(replacement(
+            &[a.clone()],
+            &initial(),
+            &initial(),
+            &proposals,
+            true
+        ));
+        for condition in 0..10 {
+            let mut invalid = a.clone();
+            match condition {
+                0 => invalid.r.exchange = [9; 32],
+                1 => invalid.r.package = [7; 48],
+                2 => invalid.r.source.transcript = [99; 48],
+                3 => invalid.r.sponsor = BOB,
+                4 => invalid.r.requester = e(1, 72),
+                5 => invalid.r.target.group = [9; 48],
+                6 => invalid.reviewed_by_both = false,
+                7 => invalid.signer_authorized = false,
+                8 => invalid.r.source.epoch += 1,
+                _ => invalid.r.source.group = [11; 48],
+            }
+            let mut eligible = initial();
+            eligible.insert(invalid.r.requester);
+            assert!(!invalid.eligible(&eligible));
         }
-        let mut eligible = initial();
-        eligible.insert(invalid.r.requester);
-        assert!(!invalid.eligible(&eligible));
-    }
-    for who in [AM, AP] {
-        let mut missing = initial();
-        missing.remove(&who);
-        assert!(!a.eligible(&missing));
+        for who in [AM, AP] {
+            let mut missing = initial();
+            missing.remove(&who);
+            assert!(!a.eligible(&missing));
+        }
     }
 }

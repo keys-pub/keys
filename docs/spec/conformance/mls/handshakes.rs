@@ -148,46 +148,64 @@ struct Enrollee {
     device_public: Vec<u8>,
 }
 fn generated(cs: Cs) -> Enrollee {
-    let provider = Libcrux::default();
-    let c = provider.crypto();
-    let alg = SignatureScheme::MLDSA65;
-    let (root, r) = c.signature_key_gen(alg).unwrap();
-    let (secret, key) = c.signature_key_gen(alg).unwrap();
-    let id = hash(&cat(&[&d("identity"), &[2], &r]));
-    let mut head = id.clone();
-    let mut size = 2001;
-    for (seq, op) in [(1u64, vec![1]), (2u64, cat(&[&[2, 2], &key]))] {
-        let unsigned = cat(&[&id, &[2], &seq.to_be_bytes(), &head, &op]);
-        let input = cat(&[&d("history"), &unsigned]);
-        let sig = c.sign(alg, &input, &root).unwrap();
-        c.verify_signature(alg, &input, &r, &sig).unwrap();
-        head = hash(&cat(&[&d("head"), &unsigned]));
-        size += 2 + unsigned.len() + sig.len();
-    }
-    assert_eq!(size, 10788);
     assert_eq!(cs, C2);
     assert_eq!(cs.signature_algorithm(), SignatureScheme::MLDSA44);
-    let e = cat(&[&id, &head]);
-    let leaf = SignatureKeyPair::generate(c, cs.signature_algorithm()).unwrap();
-    leaf.store(provider.storage()).unwrap();
-    let k = hash(&cat(&[&d("signer"), &[2], &key]));
-    let prefix = cat(&[&k, &[2, 2], &e, &hash(leaf.public())]);
-    let msg = cat(&[&d("mls-leaf"), &prefix]);
-    let s = c.sign(alg, &msg, &secret).unwrap();
-    c.verify_signature(alg, &msg, &key, &s).unwrap();
-    let bytes = cat(&[&prefix, &s]);
-    assert_eq!(bytes.len(), 3503);
-    let cred = CredentialWithKey {
-        credential: BasicCredential::new(bytes).into(),
-        signature_key: leaf.public().into(),
+    issuer()(None)
+}
+
+// The sole public record is Create. Issuance and withdrawal use independent
+// owner signatures. The parent crate checks the private import and use rules.
+fn issuer() -> impl FnMut(Option<&[u8]>) -> Enrollee {
+    let owner = Libcrux::default();
+    let alg = SignatureScheme::MLDSA65;
+    let (secret, pk) = owner.crypto().signature_key_gen(alg).unwrap();
+    let id = hash(&cat(&[&d("identity"), &[2], &pk]));
+    let create = cat(&[&id, &[2], &1u64.to_be_bytes(), &id, &[1]]);
+    let check = move |domain: &str, unsigned: &[u8]| {
+        let input = cat(&[&d(domain), unsigned]);
+        let sig = owner.crypto().sign(alg, &input, &secret).unwrap();
+        owner
+            .crypto()
+            .verify_signature(alg, &input, &pk, &sig)
+            .unwrap();
+        unsigned.len() + sig.len()
     };
-    Enrollee {
-        provider,
-        leaf,
-        cred,
-        e,
-        device_secret: secret,
-        device_public: key,
+    assert_eq!(2001 + 2 + check("history", &create), 5418);
+    let mut active = std::collections::BTreeSet::new();
+    move |withdraw: Option<&[u8]>| {
+        if let Some(g) = withdraw {
+            assert!(active.remove(g));
+            assert_eq!(check("permission", &cat(&[&id, &[2, 3], g])), 3407);
+        }
+        let provider = Libcrux::default();
+        let x = provider.crypto();
+        let (device_secret, device_public) = x.signature_key_gen(alg).unwrap();
+        let cert = cat(&[&id, &[2, 1, 2], &device_public]);
+        assert_eq!(check("permission", &cert), 5312);
+        let grant = hash(&cat(&[&d("grant"), &cert]));
+        assert!(active.insert(grant.clone()));
+        let e = cat(&[&id, &grant]);
+        let leaf = SignatureKeyPair::generate(x, C2.signature_algorithm()).unwrap();
+        leaf.store(provider.storage()).unwrap();
+        let k = hash(&cat(&[&d("signer"), &[2], &device_public]));
+        let prefix = cat(&[&k, &[2, 2], &e, &hash(leaf.public())]);
+        let input = cat(&[&d("mls-leaf"), &prefix]);
+        let sig = x.sign(alg, &input, &device_secret).unwrap();
+        x.verify_signature(alg, &input, &device_public, &sig)
+            .unwrap();
+        assert_eq!(prefix.len() + sig.len(), 3503);
+        let cred = CredentialWithKey {
+            credential: BasicCredential::new(cat(&[&prefix, &sig])).into(),
+            signature_key: leaf.public().into(),
+        };
+        Enrollee {
+            provider,
+            leaf,
+            cred,
+            e,
+            device_secret,
+            device_public,
+        }
     }
 }
 

@@ -3,6 +3,8 @@
 use super::*;
 #[path = "delivery.rs"]
 mod delivery;
+#[path = "recovery.rs"]
+mod recovery;
 use openmls::ciphersuite::hash_ref::ProposalRef;
 use openmls_traits::random::OpenMlsRand;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -604,55 +606,7 @@ fn offline_incumbent_crosses_an_admission() {
 // journal survive. The replacement phone shares an owner and no device key.
 #[test]
 fn direct_lost_device_returns_by_admission() {
-    let owner = Libcrux::default();
-    let alg = SignatureScheme::MLDSA65;
-    let (secret, pk) = owner.crypto().signature_key_gen(alg).unwrap();
-    let id = hash(&cat(&[&d("identity"), &[2], &pk]));
-    let mut head = id.clone();
-    let mut seq = 0u64;
-    let mut event = |op: &[u8]| {
-        seq += 1;
-        let u = cat(&[&id, &[2], &seq.to_be_bytes(), &head, op]);
-        let input = cat(&[&d("history"), &u]);
-        let sig = owner.crypto().sign(alg, &input, &secret).unwrap();
-        owner
-            .crypto()
-            .verify_signature(alg, &input, &pk, &sig)
-            .unwrap();
-        head = hash(&cat(&[&d("head"), &u]));
-        head.clone()
-    };
-    event(&[1]);
-    let mut enroll = |op: Option<&[u8]>| {
-        if let Some(g) = op {
-            event(&cat(&[&[6], g]));
-        }
-        let provider = Libcrux::default();
-        let x = provider.crypto();
-        let (device_secret, device_public) = x.signature_key_gen(alg).unwrap();
-        let grant = event(&cat(&[&[2, 2], &device_public]));
-        let e = cat(&[&id, &grant]);
-        let leaf = SignatureKeyPair::generate(x, C2.signature_algorithm()).unwrap();
-        leaf.store(provider.storage()).unwrap();
-        let k = hash(&cat(&[&d("signer"), &[2], &device_public]));
-        let prefix = cat(&[&k, &[2, 2], &e, &hash(leaf.public())]);
-        let input = cat(&[&d("mls-leaf"), &prefix]);
-        let sig = x.sign(alg, &input, &device_secret).unwrap();
-        x.verify_signature(alg, &input, &device_public, &sig)
-            .unwrap();
-        let cred = CredentialWithKey {
-            credential: BasicCredential::new(cat(&[&prefix, &sig])).into(),
-            signature_key: leaf.public().into(),
-        };
-        Enrollee {
-            provider,
-            leaf,
-            cred,
-            e,
-            device_secret,
-            device_public,
-        }
-    };
+    let mut enroll = issuer();
     let a = generated(C2);
     let b = enroll(None);
     let p = &a.provider;
@@ -703,12 +657,13 @@ fn direct_lost_device_returns_by_admission() {
     };
     let bg = admit(&mut ag, &b, true);
     let bi = bg.own_leaf_index();
-    let g0 = b.e[48..].to_vec();
+    let id = b.e[..48].to_vec();
+    let lost = b.e[48..].to_vec();
     let gid = bg.group_id().clone();
     drop(bg);
     drop(b);
-    let new_b = enroll(Some(&g0));
-    assert_ne!(new_b.e[48..], g0);
+    let new_b = enroll(Some(&lost));
+    assert_ne!(new_b.e[48..], lost);
     assert_eq!(new_b.e[..48], id);
     let (_, w) = stage(&mut ag, p, &a.leaf.signer(p.crypto()), Change::Prune(&[bi]));
     assert!(w.is_none());
@@ -734,5 +689,5 @@ fn direct_lost_device_returns_by_admission() {
         .create_message(q, &new_b.leaf.signer(q.crypto()), &txt)
         .unwrap();
     deliver(p, &mut ag, &reply, &txt);
-    println!("direct loss: verified history 1..4, 2 leaves -> Prune to 1 -> Admit to 2, same owner and group ID, fresh grant, messages in both directions");
+    println!("Direct loss. One public record, private withdrawal, 2 leaves -> Prune to 1 -> Admit to 2, same owner and group ID, fresh grant, messages in both directions");
 }

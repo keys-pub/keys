@@ -238,7 +238,7 @@ fn same_tip_still_fetches_every_missing_hint() {
         let small = wire::advertise(&point(tip), &ordered, list).unwrap();
         assert_eq!(
             wire::advertise(&point(history[1023]), &ordered, list),
-            Some(large.clone())
+            Some(encode_heads(&history[1023..], list))
         );
         assert_eq!(small, encode_heads(&[tip], list));
         for wrong in [&[][..], &[0; 56], &[1; 55], &[1; 57]] {
@@ -464,4 +464,113 @@ fn only_a_full_nonzero_probe_and_no_replace_operation_are_accepted() {
         }
         assert!(assemble(group, dest, exchange, op, &[frame]).is_none());
     }
+}
+
+fn range() -> Vec<Point> {
+    (1u64..=1025)
+        .map(|epoch| {
+            if epoch == BASE.epoch {
+                point(BASE)
+            } else {
+                point(Parent {
+                    group: BASE.group,
+                    epoch,
+                    transcript: hash(&epoch.to_be_bytes()),
+                })
+            }
+        })
+        .collect()
+}
+#[test]
+fn all_recognized_positions_retain_the_same_fetch() {
+    let h = range();
+    let lost = change(BASE, BOB, Evict(&[DAN.owner]), 46);
+    let mark = [8; 48];
+    let none = Inventory::new();
+    let one = inventory(lost, mark);
+    let bad = inventory(lost, [9; 48]);
+    let mut total = 0;
+    for list in [&none, &one] {
+        for (i, common) in h.iter().enumerate() {
+            let old = wire::advertise(&h[0], &h, list).unwrap();
+            let new = wire::advertise(common, &h, list).unwrap();
+            let (prior, all) = heads(&old).unwrap();
+            let (short, kept) = heads(&new).unwrap();
+            assert_eq!(short, h[i..]);
+            assert_eq!(kept, all);
+            assert_eq!(&kept, list);
+            assert_eq!(new.len(), 4 + 56 * (h.len() - i) + 96 * list.len());
+            for local in [&none, &one, &bad] {
+                let was = fetch(*common, &prior, &all, local);
+                let now = fetch(*common, &short, &kept, local);
+                assert_eq!(was, now);
+                if let Some(query) = now {
+                    let result = requested(&query, &short, &kept).unwrap();
+                    assert_eq!(result, requested(&query, &prior, &all).unwrap());
+                    assert_eq!(result.0, h.len() - i - 1);
+                    assert_eq!(
+                        result.1.len(),
+                        usize::from(local.is_empty() && !list.is_empty())
+                    );
+                } else {
+                    assert_eq!((list, local), (&one, &bad));
+                }
+                total += 1;
+            }
+            if i == 1023 && !list.is_empty() {
+                assert_eq!((old.len(), new.len()), (57_500, 212));
+            }
+        }
+    }
+    assert_eq!(total, 6150);
+}
+#[test]
+fn a_hint_from_before_the_common_point_is_still_required() {
+    let h = range();
+    let lost = change(BASE, BOB, Evict(&[DAN.owner]), 46);
+    let mark = [8; 48];
+    let list = inventory(lost, mark);
+    let encoded = wire::advertise(&h[1023], &h, &list).unwrap();
+    let (pts, hints) = heads(&encoded).unwrap();
+    assert_eq!(pts, h[1023..]);
+    let q = fetch(h[1023], &pts, &hints, &Inventory::new()).unwrap();
+    let (n, need) = requested(&q, &pts, &hints).unwrap();
+    assert_eq!((n, need.len()), (1, 1));
+    // Existing side-only checker tests the separate required evidence
+    // against an already verified parent. It does not check the main path.
+    assert!(checked_sides(&[0; 4], &need, &hints, &[lost]).is_none());
+    let ok = [&[0, 0, 0, 1][..], &side(lost, mark)].concat();
+    let bad = [&[0, 0, 0, 1][..], &side(lost, [9; 48])].concat();
+    assert!(checked_sides(&bad, &need, &hints, &[lost]).is_none());
+    assert!(checked_sides(&ok, &need, &hints, &[]).is_none());
+    assert_eq!(
+        checked_sides(&ok, &need, &hints, &[lost]),
+        Some(BTreeSet::from([removal(lost)]))
+    );
+}
+#[test]
+fn a_different_or_unrecognized_point_gets_the_whole_permitted_list() {
+    let h = range();
+    let full = Inventory::from_iter((0u32..1024).map(|i| (hash(&i.to_be_bytes()), [4; 48])));
+    let mut other = h[1023];
+    other[32] ^= 1;
+    for item in [&other, &h[0]] {
+        let reply = wire::advertise(item, &h[1..], &full).unwrap();
+        let (pts, actual) = heads(&reply).unwrap();
+        assert_eq!(pts, h[1..]);
+        assert_eq!(full, actual);
+    }
+    let short = wire::advertise(&h[1023], &h, &full).unwrap();
+    assert_eq!(short.len(), 98420);
+    assert_eq!(heads(&short).unwrap().1, full);
+    for wrong in [&[][..], &[0; 56], &[1; 55], &[1; 57]] {
+        assert!(wire::advertise(wrong, &h, &full).is_none());
+    }
+    assert!(wire::advertise(&h[1023], &[h.as_slice(), &[h[0]]].concat(), &full).is_none());
+    let mut gap = h.clone();
+    gap.remove(5);
+    assert!(wire::advertise(&h[1024], &gap, &full).is_none());
+    let mut too_many = full;
+    too_many.insert([1; 48], [2; 48]);
+    assert!(wire::advertise(&h[1023], &h, &too_many).is_none());
 }
