@@ -98,6 +98,14 @@ List identity, document, Archive and chat formats independently. Show shared dep
 
 **Pass condition.** Rehearse [purpose-specific changes](transitions.md#required-rehearsal-before-release) offline. Simulate a common dependency being unavailable and restore an older backup. Never fall back, release a stale approval or overwrite a block. On a second disconnected device the choice remains local.
 
+### Receive a network transfer
+
+Rust owns the [admission state](delivery.md), including the session, active route, single-use ticket, exact request, counters, deadline and cleanup. Swift receives a bounded display model and a cancellable opaque operation. Show who may upload, who signed the content when known, verified size, available storage and destination separately. For a direct S3 file show “Header verified” only after checking S and “File verified” only after the complete match. For an encrypted Archive show the uploader first. Its author may be unknown until the first authenticated chunk. Never display the uploader as the author by default.
+
+Do not wake the UI or create one prompt per unsolicited input. Reject out-of-policy requests in the core. On cancellation, lock, background interruption that loses the session, or a relevant withdrawal, stop credit, dismantle the reservation and dispose of staging. Never restore an upload ticket. Do not save unverified files in a previewable or indexed folder.
+
+**Pass condition.** With the production transport and proxy, refuse an unknown route, an oversized but valid declaration, a second simultaneous reservation exceeding free space, a duplicate Ready and a stalled body. Check byte counts at the first buffering hop. Verify invalid inputs spend bounded work without a body-sized allocation or a prompt. Withdraw a private grant after Ready. No later release may succeed on that decision. Lose the session, restart and confirm no ticket works twice. Disable network delivery locally and verify offline signing and opening still work.
+
 ### Encrypt, decrypt, sign and verify
 
 - **Send a file** from a conversation or a file panel. Show the exact approved audience and distinguish group-only IDs from personally compared contacts before sending. Use [MLS attachments](messages.md#mls-attachments) for every transfer. If no matching chat exists, start a direct request or invite a group with explicit consent. Never use an expanded group when the user selected a private contact. No automatic fallback to Archive.

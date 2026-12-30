@@ -22,7 +22,7 @@ fn receive<T>(
     owner: &Public,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Option<T> {
-    if !(TERMINAL..=PROOF).contains(&frame.len())
+    if !matches!(frame.len(), TERMINAL | PROOF)
         || frame[..ID_LEN] != id.0
         || frame[ID_LEN] != I2
         || identity_id(owner) != *id
@@ -121,6 +121,15 @@ fn room_to_close(seq: u64, count: usize) -> bool {
 }
 
 pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
+    metered_replay(bundle, |_, _| true)
+}
+
+// The callback reserves work before touching the next signed frame in
+// already bounded staging. Denial discards the entire tentative import.
+fn metered_replay(
+    bundle: &[u8],
+    mut allow: impl FnMut(usize, usize) -> bool,
+) -> Option<History<'_>> {
     if !(CREATED_END..=MAX_BUNDLE).contains(&bundle.len()) || bundle[ID_LEN] != I2 {
         return None;
     }
@@ -151,8 +160,14 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
             return None;
         }
         let (len, suffix) = rest.split_at_checked(2)?;
-        let (frame, tail) =
-            suffix.split_at_checked(u16::from_be_bytes(len.try_into().ok()?) as usize)?;
+        let size = u16::from_be_bytes(len.try_into().ok()?) as usize;
+        if !matches!(size, TERMINAL | PROOF)
+            || size > suffix.len()
+            || !allow(bundle.len() - suffix.len(), size)
+        {
+            return None;
+        }
+        let (frame, tail) = suffix.split_at(size);
         let next = state.pin.sequence.checked_add(1)?;
         let op = receive(frame, &id, &owner, |body| {
             (body[..8] == next.to_be_bytes() && body[8..OP] == state.pin.head).then_some(body[OP])
@@ -492,4 +507,32 @@ fn compare_the_result_and_retain_existing_pins_and_conflicts() {
         compare(&replay(&competing).unwrap(), &updated),
         Change::Conflict
     );
+}
+
+#[test]
+fn bounded_replay_charges_each_event_and_stops_on_the_first_failure() {
+    let raw = bytes(&fixtures()["contact"]);
+    let mut charged = Vec::new();
+    assert!(metered_replay(&raw, |offset, n| {
+        charged.push((offset, n));
+        charged.len() <= 1
+    })
+    .is_none());
+    assert_eq!(charged, [(HEADER + 2, TERMINAL), (CREATED_END + 2, PROOF)]);
+    let mut broken = raw;
+    broken[CREATED_END - 1] ^= 1;
+    let mut checks = 0;
+    assert!(metered_replay(&broken, |_, _| {
+        checks += 1;
+        true
+    })
+    .is_none());
+    assert_eq!(checks, 1);
+    for length in [0, TERMINAL - 1, TERMINAL + 1, PROOF - 1, PROOF + 1, 65535] {
+        broken[HEADER..HEADER + 2].copy_from_slice(&(length as u16).to_be_bytes());
+        assert!(metered_replay(&broken, |_, _| panic!(
+            "invalid frame billed as a signature"
+        ))
+        .is_none());
+    }
 }

@@ -4,14 +4,17 @@ A broken chat implementation, a lost device and a loss of confidence in the iden
 
 ## Format registry
 
-The protocol family is **Keys.pub Protocol 2**. It has four independent one-byte registries. The initial draft entry in each is hex `02`. Equality of those numbers has no meaning. Codes `00` and `01` never select earlier readers. Reserved absent values in a specific field, such as the unsigned Archive marker, have only their stated meaning.
+The protocol family is **Keys.pub Protocol 2**. It has five independent one-byte registries. S3 uses `03`. The other four use `02` in their own contexts. Equality of those numbers has no meaning. Codes `00` and `01` never select earlier readers. Reserved absent values in a specific field, such as the unsigned Archive marker, have only their stated meaning.
 
 | Family | Draft entry | Authenticated selection | Other inputs required |
 | --- | --- | --- | --- |
 | Identity I2 | `02` | ID derivation, public history, commitments, private permissions and pairing | SHA-384 and ML-DSA-65 |
-| Document S2 | `02` | Signed record after K, followed by I2 | I2 for authority, ML-DSA-65 and SHA-384 |
-| Archive A2 | `02` | Private recipient certificate and Archive header after magic, followed in the header by `00` or S2 | Hybrid HPKE, SHA-384 and chunk AEAD. I2 for new recipients. S2 for signed contents. |
+| Document S3 | `03` | Signed header after K, followed by I2 | I2 for authority, ML-DSA-65 and SHA-384 |
+| Archive A2 | `02` | Private recipient certificate and Archive header after magic, followed in the header by `00` or S3 | Hybrid HPKE, SHA-384 and chunk AEAD. I2 for new recipients. S3 for signed contents. |
 | Chat C2 | `02` | Policy, credential, signed package extensions, GroupContext, application payload and Commit class | I2, MLS 1.0 with proposed suite `0x0020`, SHA-384 and attachment AEAD |
+| [Delivery D2](delivery.md) | `02` | Per-hop signed request and authenticated channel exchange | Private route, ML-DSA-65, SHA-384, replay-protected channel and applicable object checks |
+
+Reject the earlier S2 suffix format, including an A2 signature selector of `02`. S3 changes the document layout. A2 already has a field for selecting its signed interior. The unsigned Archive layout is unchanged. D2 only controls network admission. Its cutoff must never prevent opening an independently safe saved file.
 
 Implement only these reviewed combinations. The registry identity is part of each typed dispatch. The document and credential each carry their own format followed by the issuer format. The content domain and signed mode distinguish documents from Archive interiors. The authenticated Archive header and slot context cover its exact selection. The policy hash pins the chat format into the group ID. An MLS or HPKE algorithm code is never an application format. Never infer a combination from similar key sizes, a text marker, a peer preference or which verification succeeds.
 
@@ -23,12 +26,13 @@ Track dependencies by operation, including shared libraries, hardware providers,
 
 | Concern | Minimum affected work |
 | --- | --- |
+| D2 or channel-only failure | Cancel affected tickets, reservations, transfers and network retries. Restore only with new authorization and fresh session state. Keep independent offline actions available. |
 | A C2-only implementation or framing defect | Stop C2 and related transfers. Preserve independently safe I2 contacts, documents and Archives. |
 | A2-only wrapping defect | Stop A2 recipient selection, sealing and ordinary opening. Preserve unaffected identity and chat operations. |
 | ML-DSA-44-specific issue | Reassess C2 leaf authentication. Distinguish a particular parameter set from a shared algorithm or implementation. |
-| ML-DSA-65 or a shared signing component | Stop affected grants, documents, claims, introductions and dependent conversations. Evaluate the whole signature family and software trust path. |
+| ML-DSA-65 or a shared signing component | Stop affected grants, documents, claims, introductions, upload routes and dependent conversations. Evaluate the whole signature family and software trust path. |
 | X-Wing, its components, shared HPKE or chunk provider | Review both C2 and A2. A hybrid construction does not obviate that review. Do not silently remove a component. |
-| SHA-384 | IDs, contact links, commitment openings, fingerprints, signed document digests, credential bindings, policy IDs, MLS hashes, HKDF-SHA384 and file bindings all require assessment. If their safety is uncertain stop all four. |
+| SHA-384 | IDs, contact links, commitment openings, fingerprints, signed document digests, credential bindings, policy IDs, MLS hashes, HKDF-SHA384, file bindings and delivery commitments all require assessment. If their safety is uncertain stop all five. |
 
 Changing a parameter set alone cannot solve a family-wide failure. Even a distinct provider can share compromised update or hardware dependencies. Never rely on an affected digest to authenticate its own replacement.
 
@@ -44,11 +48,13 @@ Each installed format and dependency has a local permission and monotonically in
 
 1. Every preparation captures revisions of **all** dependencies, session generation, exact identity and grant selections, input, audience, public checkpoint and applicable protected private revisions. Recheck under the same serialization as policy changes before private-key use, commit, output, display and retry. A block followed by re-enable still invalidates prior work. A failed write, uncertain state or saturated revision denies affected operations. Bytes already released remain outside control.
 2. Persist blocks, supersession and retired records, exact key pins, fork evidence, credentials and approvals, observed heads, withdrawals, owner journal and completed migrations against rollback separately from ordinary restorable vault contents. For each purpose persist accepted successor bindings and explicit exclusions. Never order versions by numeric comparison alone. An earlier file cannot silently reinstall an excluded format or key.
-3. If state cannot be proven current after restore, hold affected decisions. Re-establish policy locally, compare again, rebuild applicable trust and follow [writer recovery](devices.md#one-writer). Never restore MLS secrets, reservations, pending attachments or a stale writer as live. Reinstallation is no evidence of freshness. New unrelated identities can be created on a clean device.
+3. If state cannot be proven current after restore, hold affected decisions. Re-establish policy locally, compare again, rebuild applicable trust and follow [writer recovery](devices.md#one-writer). Never restore MLS secrets, upload tickets, reservations, pending attachments or a stale writer as live. Reinstallation is no evidence of freshness. New unrelated identities can be created on a clean device.
 
 ### One release check
 
 Use one local decision for a history export, private permission or handoff, document, disclosure, Archive, membership change, Welcome, message or file handoff. Record exactly the required facts at approval. Include the action and mode, immutable input and output references, session, authority and dependency revisions, exact signer, grant, destination and reviewed audience as applicable. For chat include the group ID, kind, parent or installed result point as appropriate, endpoint memberships and any one-use reservation. Ignore unrelated changes only when they cannot change the decision.
+
+For [network uploads](delivery.md#exchange) bind the route, session, direction, destination, exact object, grant, limits and deadline. Reserve and recheck independently at each hop. Repeat the applicable application decision before sending the request, before body bytes and before final use. A Ready proves capacity was granted at one instant. A later block, withdrawal, dispute or audience change still stops dependent work. A spool can only recheck its own authority.
 
 Immediately before private use, installation, release, display or retry, under the relevant lock, require all of the following.
 

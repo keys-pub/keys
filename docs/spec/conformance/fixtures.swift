@@ -67,7 +67,7 @@ func recipient(_ n: UInt8) throws -> XWingMLKEM768X25519.PublicKey {
 }
 
 // The four selectors have separate registries. Only this combination is allowed.
-let i2: UInt8 = 2, s2: UInt8 = 2, a2: UInt8 = 2, c2: UInt8 = 2
+let i2: UInt8 = 2, s3: UInt8 = 3, a2: UInt8 = 2, c2: UInt8 = 2, d2: UInt8 = 2
 func pack(_ fields: Data...) -> Data { fields.reduce(into: Data()) { $0.append($1) } }
 func field(_ text: String) -> Data { Data([UInt8(text.utf8.count)]) + Data(text.utf8) }
 func size(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
@@ -169,21 +169,29 @@ func claimExamples() throws -> [String: Any] {
 let message = Data("Hello, Keys!\n".utf8)
 func signature(_ key: TestSigner, _ grant: Data, _ text: Data, archive: Data? = nil) throws -> Data {
     let binding = archive ?? Data(repeating: 0, count: 48)
-    let p = pack(keyID(key), Data([s2, i2]), key.publicKey, alice, grant,
+    let p = pack(keyID(key), Data([s3, i2]), key.publicKey, alice, grant,
                  Data([archive == nil ? 0 : 1]), binding, number(text.count), hash(text))
     return try sign("content", key, p)
 }
 let chunkSize = 1_048_576
-func chunks(_ input: Data, key: SymmetricKey, binding: Data) throws -> Data {
+func chunks(_ input: Data, key: SymmetricKey, binding: Data, signedHeader: Data? = nil) throws -> Data {
     var out = Data()
+    func seal(_ part: Data, index: Int, final: Bool) throws {
+        let aad = domain("chunk") + binding + number(index) + Data([final ? 1 : 0])
+        let nonce = try ChaChaPoly.Nonce(data: Data(repeating: 0, count: 4) + number(index))
+        let box = try ChaChaPoly.seal(part, using: key, nonce: nonce, authenticating: aad)
+        out += box.ciphertext + box.tag
+    }
+    // A signed Archive has one private header record before any original bytes.
+    if let signedHeader {
+        precondition(signedHeader.count == 5512)
+        try seal(signedHeader, index: 0, final: false)
+    }
+    let start = signedHeader == nil ? 0 : 1
     let count = max(1, (input.count + chunkSize - 1) / chunkSize)
     for i in 0..<count {
         let end = min(input.count, (i + 1) * chunkSize)
-        let part = input[(i * chunkSize)..<end]
-        let aad = domain("chunk") + binding + number(i) + Data([i + 1 == count ? 1 : 0])
-        let nonce = try ChaChaPoly.Nonce(data: Data(repeating: 0, count: 4) + number(i))
-        let box = try ChaChaPoly.seal(part, using: key, nonce: nonce, authenticating: aad)
-        out += box.ciphertext + box.tag
+        try seal(input[(i * chunkSize)..<end], index: start + i, final: i + 1 == count)
     }
     return out
 }
@@ -257,7 +265,7 @@ let hpkeSuite = HPKE.Ciphersuite(kem: .XWingMLKEM768X25519, kdf: .HKDF_SHA384, a
 
 func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
     let key = SymmetricKey(size: .bits256)
-    let a = Data("KEYS".utf8) + Data([a2, signed ? s2 : 0, UInt8(recipients.count)]) + number(data.count)
+    let a = Data("KEYS".utf8) + Data([a2, signed ? s3 : 0, UInt8(recipients.count)]) + number(data.count)
     var header = a
     for (i,n) in recipients.enumerated() {
         let info = domain("wrap") + a + Data([UInt8(i)])
@@ -266,10 +274,23 @@ func archive(_ data: Data, signed: Bool, recipients: [UInt8]) throws -> Data {
         header += try wrapper.seal(key.withUnsafeBytes { Data($0) }, authenticating: a)
     }
     let binding = hash(domain("archive") + header)
-    let plaintext = try signed ? data + signature(mac, gm, data, archive: binding) : data
-    return try header + chunks(plaintext, key: key, binding: binding)
+    let signedHeader = try signed ? signature(mac, gm, data, archive: binding) : nil
+    return try header + chunks(data, key: key, binding: binding, signedHeader: signedHeader)
+}
+// A private upload route, independent of all owner, device and MLS keys.
+// The relay gets the opaque blob commitment, never the MLS descriptor.
+func delivery(_ body: Data) throws -> [String: String] {
+    let uploader = try TestSigner(91)
+    let grant = pack(Data([d2, 3]), seed(92), seed(93), number(1_800_000_120))
+    let challenge = grant + number(4096)
+    let prefix = pack(grant, number(body.count), hash(body))
+    let request = try sign("delivery", uploader, prefix)
+    let ready = pack(Data([d2, 1]), seed(93), hash(domain("ready") + prefix))
+    return ["publicKey": uploader.publicKey, "challenge": challenge, "request": request,
+            "ready": ready].mapValues { $0.base64EncodedString() }
 }
 let examples: [String:Any] = try [
+    "delivery": delivery(blob),
     "claims": claimExamples(),
     "signerID": keyID(mac).base64EncodedString(),
     "identity": alice.base64EncodedString(),
@@ -297,6 +318,7 @@ let examples: [String:Any] = try [
     "attachment": descriptorBytes.base64EncodedString(), "blob": blob.base64EncodedString(),
     "boundaries": boundaries,
     "archive": archive(message, signed: true, recipients: [18,5,20]).base64EncodedString(),
+    "signedEmpty": archive(Data(), signed: true, recipients: [18]).base64EncodedString(),
     "emptyArchive": archive(Data(), signed: false, recipients: [18]).base64EncodedString()
 ]
 let json = try JSONSerialization.data(withJSONObject: examples, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
