@@ -14,3 +14,6 @@ openmls_traits = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuit
 openmls_basic_credential = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_libcrux_crypto = { version = "=0.5.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 sha2 = "0.11"
+hmac = "0.13"
+subtle = "2.6"
+getrandom = "0.4"

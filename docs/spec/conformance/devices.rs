@@ -19,14 +19,42 @@ impl Request {
         proof: &[u8],
         compared: &HashBytes,
     ) -> bool {
+        !state.retired && self.verify_request(state.pin, current, proof, compared)
+    }
+    fn confirm_creation(
+        &mut self,
+        owner: &Public,
+        current: u64,
+        proof: &[u8],
+        compared: &HashBytes,
+    ) -> bool {
+        let id = identity_id(owner).0;
+        self.verify_request(
+            history::Checkpoint {
+                profile: I3,
+                id,
+                head: id,
+                sequence: 0,
+            },
+            current,
+            proof,
+            compared,
+        )
+    }
+    fn verify_request(
+        &mut self,
+        pin: history::Checkpoint,
+        current: u64,
+        proof: &[u8],
+        compared: &HashBytes,
+    ) -> bool {
         if self.consumed
             || self.revision != current
-            || self.previous != state.pin
-            || state.retired
+            || self.previous != pin
             || !matches!(self.rights, 1..=3)
             || proof.len() != 3495
             || proof[..48] != signer_id(&self.candidate).0
-            || proof[48] != I2
+            || proof[48] != I3
         {
             return false;
         }
@@ -79,10 +107,59 @@ fn one_confirmed_device_proof_one_grant() {
     let g = reference(&v, "mac");
     assert!(granted.signer(&g, CHAT).is_none());
     assert_eq!(granted.import(&record(&v, "mac")), Some(g));
+    assert!(granted.signer(&g, CHAT).is_none());
+    granted.update(alice(&raw, 2)).unwrap();
     assert_eq!(
         granted.signer(&g, CHAT),
         Some(r.candidate.encode().as_slice())
     );
+}
+
+#[test]
+fn prepaired_device_only_activates_with_a_verified_create() {
+    let v = fixtures();
+    let bundle = bytes(&v["bob"]);
+    let created = replay(&bundle).unwrap();
+    let id = created.pin.id;
+    let owner = Public::decode(&created.owner.try_into().unwrap());
+    let cert = record(&v, "bob");
+    let candidate = Public::decode(&cert[51..51 + PUBLIC_KEY].try_into().unwrap());
+    let mut r = Request {
+        previous: history::Checkpoint {
+            profile: I3,
+            id,
+            head: id,
+            sequence: 0,
+        },
+        revision: 0,
+        candidate: candidate.clone(),
+        rights: cert[50],
+        challenge: [73; 32],
+        consumed: false,
+    };
+    let q = [
+        signer_id(&candidate).0.as_slice(),
+        &[I3],
+        &id,
+        &0u64.to_be_bytes(),
+        &id,
+        &[r.rights],
+        &r.challenge,
+    ]
+    .concat();
+    let pair = hash(&input(
+        "pair",
+        &[q.as_slice(), candidate.encode().as_slice()].concat(),
+    ));
+    let proof = sign_test(17, "enroll", &q);
+    assert!(!r.confirm_creation(&signing(1), 0, &proof, &pair));
+    assert!(!r.confirm(&created, 0, &proof, &pair));
+    assert!(r.confirm_creation(&owner, 0, &proof, &pair));
+    assert!(!r.confirm_creation(&owner, 0, &proof, &pair));
+    assert!(replay(&bundle[..2001]).is_none());
+    let mut known = Authority::new(created);
+    let g = known.import(&cert).unwrap();
+    assert_eq!(known.signer(&g, CHAT), Some(candidate.encode().as_slice()));
 }
 
 #[test]
@@ -138,7 +215,7 @@ fn proof_is_scoped_to_owner_challenge_rights_key_and_current_state() {
 fn devices_have_least_privilege_and_retirement_closes_all() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
-    let mut h = sample(&v, &raw, 1, &["phone", "replacement", "recovery"]);
+    let mut h = sample(&v, &raw, 4, &["phone", "replacement", "recovery"]);
     let g = reference(&v, "phone");
     let replacement = reference(&v, "replacement");
     let j = reference(&v, "recovery");
@@ -152,7 +229,7 @@ fn devices_have_least_privilege_and_retirement_closes_all() {
     assert_eq!(h.signer(&g, 3), None);
     assert_eq!(h.signer(&h.contact.heads[0], CHAT), None);
     assert!(h.signer(&j, DOCUMENT).is_none());
-    h.update(alice(&raw, 4)).unwrap();
+    h.update(alice(&raw, 5)).unwrap();
     h.update(alice(&raw, 1)).unwrap();
     assert!(h.contact.retired);
     assert!(h.a2(&j).is_none());
@@ -205,7 +282,7 @@ fn private_withdrawals_and_custody_converge_in_every_order() {
             if i == j {
                 continue;
             }
-            let mut h = sample(&v, &raw, 1, &[]);
+            let mut h = sample(&v, &raw, 2, &[]);
             let mut sent = [false; 3];
             for n in [i, j, 3 - i - j] {
                 let name = ["mac", "linked", "withdrawMac"][n];
@@ -230,7 +307,7 @@ fn grant(n: u8, rights: u8) -> Vec<u8> {
     statement(
         1,
         1,
-        &[&[rights][..], signing(n).encode().as_slice()].concat(),
+        &[&[rights][..], signing(n).encode().as_slice(), &[n; 48]].concat(),
     )
 }
 fn recipient(custodian: HashBytes, n: u8) -> Vec<u8> {
@@ -245,7 +322,7 @@ fn recipient(custodian: HashBytes, n: u8) -> Vec<u8> {
 fn owner_document_authority_independent_of_enrollment_and_no_key_recycling() {
     let v = fixtures();
     let b = bytes(&v["contact"]);
-    let mut h = sample(&v, &b, 1, &["mac", "withdrawMac"]);
+    let mut h = sample(&v, &b, 2, &["mac", "withdrawMac"]);
     let g0 = h.contact.heads[0];
     assert_eq!(h.signer(&g0, DOCUMENT), Some(h.contact.owner));
     assert!(h.signer(&g0, CHAT).is_none());
@@ -268,7 +345,7 @@ fn owner_document_authority_independent_of_enrollment_and_no_key_recycling() {
 fn wrong_owner_role_and_wrong_domain_have_no_authority() {
     let v = fixtures();
     let b = bytes(&v["contact"]);
-    let mut h = sample(&v, &b, 1, &["mac"]);
+    let mut h = sample(&v, &b, 2, &["mac"]);
     let g = reference(&v, "mac");
     for wrong in [
         record(&v, "bob"),
@@ -278,7 +355,7 @@ fn wrong_owner_role_and_wrong_domain_have_no_authority() {
         sign_test(
             4,
             "permission",
-            &[h.contact.pin.id.as_slice(), &[I2, 3], &g].concat(),
+            &[h.contact.pin.id.as_slice(), &[I3, 3], &g].concat(),
         ),
     ] {
         assert!(h.import(&wrong).is_none());
@@ -301,7 +378,7 @@ fn archive_rights_do_not_enable_signing_or_require_a_device() {
 fn revoked_archive_components_and_closed_custodians_stay_closed() {
     let v = fixtures();
     let b = bytes(&v["contact"]);
-    let state = sample(&v, &b, 1, &["mac", "linked", "withdrawMac"]);
+    let state = sample(&v, &b, 2, &["mac", "linked", "withdrawMac"]);
     let old = recipient(state.contact.heads[0], 5);
     let new = recipient(state.contact.heads[0], 77);
     let split = 49 + 1184;
@@ -319,7 +396,7 @@ fn revoked_archive_components_and_closed_custodians_stay_closed() {
 fn unsupported_archive_formats_are_inert_but_revocable() {
     let v = fixtures();
     let b = bytes(&v["contact"]);
-    let mut state = sample(&v, &b, 1, &["phone"]);
+    let mut state = sample(&v, &b, 2, &["phone"]);
     let phone = reference(&v, "phone");
     let mut arg = [&[0xfe][..], &phone, b"opaque"].concat();
     let frame = statement(1, 2, &arg);

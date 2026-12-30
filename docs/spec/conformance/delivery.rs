@@ -593,8 +593,8 @@ fn a_route_cannot_speak_for_an_author_or_override_a_private_withdrawal() {
     let header = bytes(&v["detached"]);
     let file = [header.as_slice(), msg].concat();
     let local = Settings::new();
-    for case in 0..6 {
-        let mut state = permissions::sample(&v, &contact, 1, &["mac"]);
+    for case in 0..7 {
+        let mut state = permissions::sample(&v, &contact, 2, &["mac"]);
         let public_before = state.contact.bundle.to_vec();
         let (mut g, mut b) = (gate(), budget());
         b.space = 8192;
@@ -626,14 +626,20 @@ fn a_route_cannot_speak_for_an_author_or_override_a_private_withdrawal() {
             if case == 3 {
                 state.import(&withdraw).unwrap();
             }
+            if case == 6 {
+                state.update(history::alice(&contact, 4)).unwrap();
+            }
             let released = g.finish(&mut b, ACTIVE, &local, WINDOW, msg, || {
                 permitted_header(&state, &header, 0, [0; 48]).is_some()
             });
             assert_eq!(released, case == 4);
             assert_eq!(b.space, if released { 8192 - 5525 } else { 8192 });
         }
-        assert_eq!(state.contact.bundle, public_before);
-        assert_eq!(state.contact.bundle, &contact[..history::CREATED_END]);
+        if case == 6 {
+            assert_eq!(state.contact.bundle, &contact[..history::ENDS[3]]);
+        } else {
+            assert_eq!(state.contact.bundle, public_before);
+        }
         assert!(permitted_header(&state, &bytes(&v["firstSignature"]), 0, [0; 48]).is_some());
     }
 }

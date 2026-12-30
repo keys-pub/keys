@@ -3,6 +3,8 @@
 mod commit;
 mod evidence;
 mod lifecycle;
+#[path = "../registry.rs"]
+mod registry;
 use commit::{stage, Change};
 use evidence::{Capture, Parent};
 use openmls::prelude::tls_codec::{Deserialize, Serialize};
@@ -153,14 +155,13 @@ fn generated(cs: Cs) -> Enrollee {
     issuer()(None)
 }
 
-// The sole public record is Create. Issuance and withdrawal use independent
-// owner signatures. The parent crate checks the private import and use rules.
+// Exercise real signatures on the owner history, padded snapshots and private
+// device certificates. Full public replay and peer decisions live in the parent crate.
 fn issuer() -> impl FnMut(Option<&[u8]>) -> Enrollee {
     let owner = Libcrux::default();
     let alg = SignatureScheme::MLDSA65;
     let (secret, pk) = owner.crypto().signature_key_gen(alg).unwrap();
-    let id = hash(&cat(&[&d("identity"), &[2], &pk]));
-    let create = cat(&[&id, &[2], &1u64.to_be_bytes(), &id, &[1]]);
+    let id = hash(&cat(&[&d("identity"), &[3], &pk]));
     let check = move |domain: &str, unsigned: &[u8]| {
         let input = cat(&[&d(domain), unsigned]);
         let sig = owner.crypto().sign(alg, &input, &secret).unwrap();
@@ -170,25 +171,47 @@ fn issuer() -> impl FnMut(Option<&[u8]>) -> Enrollee {
             .unwrap();
         unsigned.len() + sig.len()
     };
-    assert_eq!(2001 + 2 + check("history", &create), 5418);
-    let mut active = std::collections::BTreeSet::new();
-    move |withdraw: Option<&[u8]>| {
-        if let Some(g) = withdraw {
-            assert!(active.remove(g));
-            assert_eq!(check("permission", &cat(&[&id, &[2, 3], g])), 3407);
+    let mut previous = id.clone();
+    let mut sequence = 0u64;
+    let history_id = id.clone();
+    let mut update = move |devices: &[(registry::Value, registry::Value)],
+                           removed: Option<(registry::Value, registry::Value)>,
+                           check: &dyn Fn(&str, &[u8]) -> usize| {
+        sequence += 1;
+        let context = cat(&[&history_id, &[3], &sequence.to_be_bytes(), &previous]);
+        let snapshot = registry::build(&context, devices).unwrap();
+        let op = if sequence == 1 { 1 } else { 11 };
+        let event = cat(&[&context, &[op], &snapshot]);
+        assert_eq!(check("history", &event), 3831);
+        previous = hash(&cat(&[&d("head"), &event]));
+        for (g, v) in devices {
+            assert!(registry::contains(&context, &snapshot, g, v));
         }
+        if let Some((g, v)) = removed {
+            assert!(!registry::contains(&context, &snapshot, &g, &v));
+        }
+    };
+    update(&[], None, &check);
+    let mut active: Vec<(registry::Value, registry::Value)> = Vec::new();
+    move |withdraw: Option<&[u8]>| {
+        let removed = withdraw.map(|g| {
+            let index = active.iter().position(|(grant, _)| grant == g).unwrap();
+            active.remove(index)
+        });
         let provider = Libcrux::default();
         let x = provider.crypto();
         let (device_secret, device_public) = x.signature_key_gen(alg).unwrap();
-        let cert = cat(&[&id, &[2, 1, 2], &device_public]);
-        assert_eq!(check("permission", &cert), 5312);
+        let v: registry::Value = provider.rand().random_vec(48).unwrap().try_into().unwrap();
+        let cert = cat(&[&id, &[3, 1, 2], &device_public, &v]);
+        assert_eq!(check("permission", &cert), 5360);
         let grant = hash(&cat(&[&d("grant"), &cert]));
-        assert!(active.insert(grant.clone()));
+        active.push((grant.as_slice().try_into().unwrap(), v));
+        update(&active, removed, &check);
         let e = cat(&[&id, &grant]);
         let leaf = SignatureKeyPair::generate(x, C2.signature_algorithm()).unwrap();
         leaf.store(provider.storage()).unwrap();
-        let k = hash(&cat(&[&d("signer"), &[2], &device_public]));
-        let prefix = cat(&[&k, &[2, 2], &e, &hash(leaf.public())]);
+        let k = hash(&cat(&[&d("signer"), &[3], &device_public]));
+        let prefix = cat(&[&k, &[2, 3], &e, &hash(leaf.public())]);
         let input = cat(&[&d("mls-leaf"), &prefix]);
         let sig = x.sign(alg, &input, &device_secret).unwrap();
         x.verify_signature(alg, &input, &device_public, &sig)
@@ -273,8 +296,8 @@ fn another_leaf(who: &Enrollee) -> (SignatureKeyPair, CredentialWithKey) {
     let keys = SignatureKeyPair::generate(p.crypto(), C2.signature_algorithm()).unwrap();
     assert_ne!(keys.public(), who.leaf.public());
     keys.store(p.storage()).unwrap();
-    let k = hash(&cat(&[&d("signer"), &[2], &who.device_public]));
-    let prefix = cat(&[&k, &[2, 2], &who.e, &hash(keys.public())]);
+    let k = hash(&cat(&[&d("signer"), &[3], &who.device_public]));
+    let prefix = cat(&[&k, &[2, 3], &who.e, &hash(keys.public())]);
     let msg = cat(&[&d("mls-leaf"), &prefix]);
     let alg = SignatureScheme::MLDSA65;
     let sig = p.crypto().sign(alg, &msg, &who.device_secret).unwrap();
@@ -339,7 +362,7 @@ fn scale(cs: Cs, n: usize) {
     let a = &all[0];
     let p = &a.provider;
     let policy = cat(&[
-        &[2, 2, 1],
+        &[2, 3, 1],
         &p.rand().random_vec(32).unwrap(),
         &[1],
         &a.e[..48],
@@ -458,7 +481,7 @@ fn delayed(cs: Cs, when: &str) {
     let [a, b, c] = &participants;
     let p = &a.provider;
     let policy = cat(&[
-        &[2, 2, 1],
+        &[2, 3, 1],
         &p.rand().random_vec(32).unwrap(),
         &[1],
         &a.e[..48],
@@ -624,7 +647,7 @@ fn branch(cs: Cs) {
     let p = &a.provider;
     let q = &b.provider;
     let policy = cat(&[
-        &[2, 2, 1],
+        &[2, 3, 1],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         &a.e[..48],

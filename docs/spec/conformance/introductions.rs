@@ -44,7 +44,7 @@ struct Introduction<'a> {
 }
 
 fn read<'a>(mut buf: &'a [u8], on_decode: impl FnOnce()) -> Option<Introduction<'a>> {
-    if take(&mut buf, 1)? != [I2] {
+    if take(&mut buf, 1)? != [I3] {
         return None;
     }
     let issuer = bundle(&mut buf)?;
@@ -113,7 +113,7 @@ impl Introduction<'_> {
 
 fn packet(issuer: &[u8], subject: &[u8], opening: &[u8]) -> Vec<u8> {
     [
-        &[I2][..],
+        &[I3][..],
         &(issuer.len() as u32).to_be_bytes(),
         issuer,
         &(subject.len() as u32).to_be_bytes(),
@@ -177,7 +177,7 @@ fn a_newer_withdrawal_or_retirement_overrides_an_old_introduction() {
         directly_compared: true,
         scope: "orchard",
     };
-    for seq in [2, 3, 4] {
+    for seq in [2, 3, 4, 5] {
         let current = alice(&raw, seq);
         assert_eq!(
             t.introduced(&current, &t.subject, rule, "orchard", "carol"),
@@ -206,7 +206,7 @@ fn a_newer_withdrawal_or_retirement_overrides_an_old_introduction() {
 fn the_opaque_opening_must_be_authenticated_before_parsing() {
     let v = fixtures();
     let b = bytes(&v["introduction"]);
-    assert_eq!(b.len(), 14462);
+    assert_eq!(b.len(), 15710);
     for i in [0, 1, 4, 5, 54, ENDS[1] + 5, b.len() - 1, b.len() - 139] {
         let mut bad = b.clone();
         bad[i] ^= 1;
@@ -235,7 +235,7 @@ fn a_site_claim_cannot_act_as_an_introduction_and_vice_versa() {
     }
     let claim = hash(&input(
         "claim",
-        &[t.issuer.pin.id.as_slice(), &[I2], opening].concat(),
+        &[t.issuer.pin.id.as_slice(), &[I3], opening].concat(),
     ));
     assert_ne!(t.reference, claim);
 }

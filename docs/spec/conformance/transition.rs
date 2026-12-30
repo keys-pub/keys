@@ -90,7 +90,7 @@ fn accept(
     let Some(review) = confirmed else {
         return false;
     };
-    if !matches!(candidate.profile, I2 | TEST_PROFILE)
+    if !matches!(candidate.profile, I3 | TEST_PROFILE)
         || !current.target.permits(review.prepared.target)
         || saved != review.replacing
         || candidate != review.displayed
@@ -101,7 +101,7 @@ fn accept(
         None => true,
         Some(old) => {
             current.source == review.prepared.source
-                && (matches!((old.profile, candidate.profile), (I2, TEST_PROFILE))
+                && (matches!((old.profile, candidate.profile), (I3, TEST_PROFILE))
                     && candidate.id != old.id
                     || (candidate.profile == old.profile
                         && current.source == current.target
@@ -178,7 +178,7 @@ fn independent_replacement_needs_no_old_provider() {
     assert!(!accept(saved, new, None, current));
     assert!(!accept(changed, new, approved, current));
     for displayed in [
-        Checkpoint { profile: I2, ..new },
+        Checkpoint { profile: I3, ..new },
         Checkpoint { id: [3; 48], ..new },
         Checkpoint { sequence: 1, ..new },
         Checkpoint {
@@ -236,6 +236,7 @@ pub(crate) enum Unit {
     Delivery(u8),
     Channel,
     Sha384,
+    Hmac384,
     Dsa65,
     Dsa44,
     Hpke,
@@ -244,10 +245,10 @@ pub(crate) enum Unit {
 use Unit::*;
 
 fn dependencies(kind: Unit) -> Option<Vec<Unit>> {
-    let mut result = vec![Identity(I2), Dsa65, Sha384];
+    let mut result = vec![Identity(I3), Dsa65, Sha384, Hmac384];
     match kind {
         Delivery(D2) => return Some(vec![kind, Channel, Dsa65, Sha384]),
-        Identity(I2) => {}
+        Identity(I3) => {}
         Document(S3) => result.push(kind),
         Archive(A2) => result.extend([kind, Hpke, Chunk]),
         Chat(C2) => result.extend([kind, Dsa44, Hpke, Chunk]),
@@ -305,10 +306,10 @@ fn blocked_archive_does_not_disable_replaying_its_withdrawal() {
     let mut local = Settings::new();
     local.entry(Archive(A2)).or_default().set_blocked(true);
     assert!(prepare(&local, &[Archive(A2)]).is_none());
-    for safe in [Chat(C2), Identity(I2), Archive(TEST_PROFILE), Document(S3)] {
+    for safe in [Chat(C2), Identity(I3), Archive(TEST_PROFILE), Document(S3)] {
         assert!(prepare(&local, &[safe]).is_some())
     }
-    // Processing a private closure needs only I2. It never invokes A2.
+    // Processing a private closure needs only I3. It never invokes A2.
     let v = fixtures();
     let mut a = permissions::sample(&v, &raw, 1, &["recovery"]);
     let j = permissions::reference(&v, "recovery");
@@ -320,10 +321,11 @@ fn blocked_archive_does_not_disable_replaying_its_withdrawal() {
 
 #[test]
 fn shared_dependency_blocks_cross_registry_boundaries() {
-    let uses = [Identity(I2), Document(S3), Archive(A2), Chat(C2)];
+    let uses = [Identity(I3), Document(S3), Archive(A2), Chat(C2)];
     for (unit, denied) in [
         (Sha384, [true, true, true, true]),
         (Dsa65, [true, true, true, true]),
+        (Hmac384, [true, true, true, true]),
         (Dsa44, [false, false, false, true]),
         (Chunk, [false, false, true, true]),
         (Hpke, [false, false, true, true]),
@@ -346,7 +348,7 @@ fn absent_reader_or_unreviewed_version_never_selects_a_fallback() {
     for op in [
         Chat(1),
         Archive(0),
-        Identity(3),
+        Identity(2),
         Document(TEST_PROFILE),
         Chat(0xff),
     ] {
@@ -360,7 +362,7 @@ fn absent_reader_or_unreviewed_version_never_selects_a_fallback() {
         sequence: 1,
     };
     let old = Some(Checkpoint {
-        profile: 3,
+        profile: 2,
         id: [4; 48],
         ..c
     });
@@ -400,9 +402,9 @@ fn a_delivery_block_kills_existing_uploads_without_disabling_offline_files() {
         local.entry(dependency).or_default().set_blocked(false);
         assert!(!permits(&local, &upload));
     }
-    // An opaque relay has no need to process I2 or C2.
+    // An opaque relay has no need to process I3 or C2.
     let mut local = Settings::new();
-    local.entry(Identity(I2)).or_default().set_blocked(true);
+    local.entry(Identity(I3)).or_default().set_blocked(true);
     assert!(prepare(&local, &[Delivery(D2)]).is_some());
     assert!(prepare(&local, &[Delivery(D2), Chat(C2)]).is_none());
     assert!(prepare(&local, &[Delivery(1)]).is_none());

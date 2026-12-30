@@ -196,7 +196,7 @@ fn two_removes(prune: bool) {
     let [a, b, c, d] = &members;
     let p = &a.provider;
     let policy = cat(&[
-        &[2, 2, 1],
+        &[2, 3, 1],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         &a.e[..48],
@@ -246,7 +246,7 @@ fn two_removes(prune: bool) {
     before.sort_by_key(|i| i.u32());
     let anchor = Parent::from(&ag);
     // Only Evict yields a transferable MLS expulsion proof. A Prune
-    // is justified by the separate owner-signed private withdrawal.
+    // is justified by the separate registry removal or private withdrawal.
     let evidence =
         (!prune).then(|| Capture::new(a.leaf.signer(p.crypto()), &anchor, ag.own_leaf_index()));
     let (out, no_welcome) = if let Some(signer) = &evidence {
@@ -298,7 +298,7 @@ fn one_acceptance_route_for_an_invitation_and_a_replacement() {
     let (mut carrier_a, mut carrier_b, _) = form_direct(&all);
     let (p, q) = (&a.provider, &b.provider);
     let policy = cat(&[
-        &[2, 2, 0],
+        &[2, 3, 0],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         &a.e[..48],

@@ -1,20 +1,21 @@
-//! Private, owner-signed permissions. There is no sequence, predecessor or
-//! export through History. The map holds an observer's partial evidence.
+//! Private certificates are paired with the owner's public I3 snapshots.
+//! Local evidence can cover a single device. It never needs a roster.
 //! Eligibility is necessary. Contact review and final release are separate.
-use super::history::{self, Change, History};
+use super::history::{self, Change, History, Registration};
 use super::*;
 use std::collections::BTreeMap;
 
 pub(super) const DOCUMENT: u8 = 1;
 pub(super) const CHAT: u8 = 2;
 const MIN: usize = TYPED_HEADER + HASH_LEN + SIG;
-const MAX: usize = TYPED_HEADER + 1 + PUBLIC_KEY + SIG;
+const MAX: usize = TYPED_HEADER + 1 + PUBLIC_KEY + HASH_LEN + SIG;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Grant {
     Device {
         rights: u8,
         key: Vec<u8>,
+        check: HashBytes,
     },
     Archive {
         format: u8,
@@ -25,7 +26,14 @@ enum Grant {
 impl Grant {
     fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Device { key: a, .. }, Self::Device { key: b, .. }) => a == b,
+            (
+                Self::Device {
+                    key: a, check: u, ..
+                },
+                Self::Device {
+                    key: b, check: v, ..
+                },
+            ) => a == b || u == v,
             (
                 Self::Archive {
                     format: f, key: a, ..
@@ -48,7 +56,7 @@ enum Statement {
 fn read(contact: &History, frame: &[u8], before_decode: impl FnOnce()) -> Option<Statement> {
     if !(MIN..=MAX).contains(&frame.len())
         || frame[..ID_LEN] != contact.pin.id
-        || frame[ID_LEN] != I2
+        || frame[ID_LEN] != I3
     {
         return None;
     }
@@ -64,14 +72,14 @@ fn read(contact: &History, frame: &[u8], before_decode: impl FnOnce()) -> Option
 fn decode_verified(contact: &History, prefix: &[u8]) -> Option<Statement> {
     if !(MIN - SIG..=MAX - SIG).contains(&prefix.len())
         || prefix[..ID_LEN] != contact.pin.id
-        || prefix[ID_LEN] != I2
+        || prefix[ID_LEN] != I3
     {
         return None;
     }
     let arg = &prefix[TYPED_HEADER..];
     let grant = match prefix[SIGNED_HEADER] {
-        1 if arg.len() == 1 + PUBLIC_KEY && matches!(arg[0], 1..=3) => {
-            let key = &arg[1..];
+        1 if arg.len() == 1 + PUBLIC_KEY + HASH_LEN && matches!(arg[0], 1..=3) => {
+            let (key, check) = arg[1..].split_at(PUBLIC_KEY);
             if key == contact.owner
                 || Public::decode(&key.try_into().ok()?).encode().as_slice() != key
             {
@@ -79,6 +87,7 @@ fn decode_verified(contact: &History, prefix: &[u8]) -> Option<Statement> {
             }
             Grant::Device {
                 rights: arg[0],
+                check: check.try_into().ok()?,
                 key: key.into(),
             }
         }
@@ -105,6 +114,8 @@ pub(super) struct Authority<'a> {
     // Keep originals for private handoff. A withdrawal can arrive first.
     grants: BTreeMap<HashBytes, (Grant, Vec<u8>)>,
     withdrawals: BTreeMap<HashBytes, Vec<u8>>,
+    // Authenticated cache at exactly contact.pin. No HMAC work on each send.
+    registrations: BTreeMap<HashBytes, Registration>,
     conflict: bool,
     // A local limit on retained grant references, including unseen grants
     // with a known withdrawal. Never evict a withdrawal to make space.
@@ -116,18 +127,53 @@ impl<'a> Authority<'a> {
             contact,
             grants: BTreeMap::new(),
             withdrawals: BTreeMap::new(),
+            registrations: BTreeMap::new(),
             conflict: false,
             capacity: usize::MAX,
         }
     }
     pub(super) fn update(&mut self, next: History<'a>) -> Option<()> {
+        self.metered_update(next, |_| true)
+    }
+    fn metered_update(
+        &mut self,
+        next: History<'a>,
+        reserve: impl FnOnce(usize) -> bool,
+    ) -> Option<()> {
         match history::compare(&self.contact, &next) {
             Change::Unrelated => return None,
             Change::Conflict => {
                 self.conflict = true;
                 return None;
             }
-            Change::Extension | Change::Retire => self.contact = next,
+            Change::Extension | Change::Retire => {
+                // Charge one full HMAC and all eight comparisons per
+                // known certificate and intervening event before starting.
+                let start = self.contact.pin.sequence as usize;
+                let extra = next.pin.sequence as usize - start;
+                if !extra
+                    .checked_mul(self.registrations.len())
+                    .is_some_and(reserve)
+                {
+                    self.conflict = true; // Persistent hold pending checked recovery.
+                    return None;
+                }
+                for (id, state) in &mut self.registrations {
+                    let Grant::Device { check, .. } = &self.grants[id].0 else {
+                        unreachable!()
+                    };
+                    *state = next.scan_registration(id, check, start, *state);
+                }
+                self.contact = next;
+                if self
+                    .registrations
+                    .values()
+                    .any(|s| *s == Registration::Reappeared)
+                {
+                    self.conflict = true;
+                    return None;
+                }
+            }
             Change::Identical | Change::Older => {}
         }
         Some(())
@@ -145,6 +191,13 @@ impl<'a> Authority<'a> {
     // Signed closures are irreversible even across a block, out-of-order
     // delivery or a later public contact import. Never select by arrival.
     pub(super) fn import(&mut self, frame: &[u8]) -> Option<HashBytes> {
+        self.metered_import(frame, |_| true)
+    }
+    fn metered_import(
+        &mut self,
+        frame: &[u8],
+        reserve: impl FnOnce(usize) -> bool,
+    ) -> Option<HashBytes> {
         let statement = read(&self.contact, frame, || {})?;
         let (Statement::Issue(id, _) | Statement::Withdraw(id)) = &statement;
         if !self.has_room(id) {
@@ -168,7 +221,21 @@ impl<'a> Authority<'a> {
                     self.conflict = true;
                     return None;
                 }
+                let mut inconsistent = false;
+                if let Grant::Device { check, .. } = &new {
+                    if !reserve(self.contact.pin.sequence as usize) {
+                        self.conflict = true;
+                        return None;
+                    }
+                    let state = self.contact.registration(&g, check);
+                    self.registrations.insert(g, state);
+                    inconsistent = state == Registration::Reappeared;
+                }
                 self.grants.insert(g, (new, frame.into()));
+                if inconsistent {
+                    self.conflict = true;
+                    return None;
+                }
                 Some(g)
             }
         }
@@ -177,7 +244,13 @@ impl<'a> Authority<'a> {
         if self.conflict || self.contact.retired || self.withdrawals.contains_key(id) {
             return None;
         }
-        Some(&self.grants.get(id)?.0)
+        let grant = &self.grants.get(id)?.0;
+        if matches!(grant, Grant::Device { .. })
+            && self.registrations.get(id) != Some(&Registration::Active)
+        {
+            return None;
+        }
+        Some(grant)
     }
     pub(super) fn signer(&self, g: &HashBytes, right: u8) -> Option<&[u8]> {
         if !self.conflict
@@ -187,7 +260,7 @@ impl<'a> Authority<'a> {
         {
             return Some(self.contact.owner);
         }
-        let Grant::Device { rights, key } = self.active(g)? else {
+        let Grant::Device { rights, key, .. } = self.active(g)? else {
             return None;
         };
         (matches!(right, DOCUMENT | CHAT) && rights & right != 0).then_some(key.as_slice())
@@ -210,6 +283,47 @@ impl<'a> Authority<'a> {
     }
     // Only an exclusive writer with its complete private records can check
     // issuance limits. No reader can infer a complete roster from a sample.
+    pub(super) fn check_snapshot(&self, prefix: &[u8], omit: &[HashBytes]) -> bool {
+        if self.conflict || self.contact.retired || !matches!(prefix.len(), 522 | 570) {
+            return false;
+        }
+        if !self.contact.fresh_snapshot(prefix) {
+            return false;
+        }
+        let context = &prefix[..registry::CONTEXT];
+        let op = prefix[registry::CONTEXT];
+        let snapshot = &prefix[prefix.len() - registry::BYTES..];
+        let mut remaining: std::collections::BTreeSet<_> = omit.iter().copied().collect();
+        if remaining.len() != omit.len() {
+            return false;
+        }
+        let mut active = 0;
+        let mut enrolling = false;
+        let mut closing = false;
+        for (g, (grant, _)) in &self.grants {
+            let Grant::Device { check, .. } = grant else {
+                continue;
+            };
+            let was = self.registrations[g];
+            let removed = remaining.remove(g);
+            if was == Registration::Reappeared || (removed && was != Registration::Active) {
+                return false;
+            }
+            let keep = op != 3
+                && !removed
+                && !self.withdrawals.contains_key(g)
+                && was != Registration::Closed;
+            if registry::contains(context, snapshot, g, check) != keep {
+                return false;
+            }
+            active += usize::from(keep);
+            enrolling |= keep && was == Registration::Never;
+            closing |= !keep && was == Registration::Active;
+        }
+        remaining.is_empty()
+            && active <= registry::CAPACITY
+            && self.contact.writer_room(op, enrolling, closing)
+    }
     pub(super) fn can_issue(&self, frame: &[u8]) -> bool {
         matches!(
             read(&self.contact, frame, || {}),
@@ -236,7 +350,10 @@ impl<'a> Authority<'a> {
         }
         let active = self.grants.keys().filter_map(|g| self.active(g));
         match new {
-            Grant::Device { .. } => active.filter(|g| matches!(g, Grant::Device { .. })).count() < 8,
+            // A pending certificate reserves a slot even before activation.
+            Grant::Device { .. } => self.registrations.iter().filter(|(g,state)|
+                !self.withdrawals.contains_key(*g) && matches!(state, Registration::Never|Registration::Active))
+                .count()<registry::CAPACITY,
             Grant::Archive { custodian, .. } => {
                 self.custodian_live(&custodian)
                     && active.filter(|g| matches!(g, Grant::Archive { custodian, .. } if self.custodian_live(custodian))).count() < 8
@@ -270,7 +387,7 @@ pub(super) fn statement(seed: u8, kind: u8, arg: &[u8]) -> Vec<u8> {
     sign_test(
         seed,
         "permission",
-        &[id.0.as_slice(), &[I2, kind], arg].concat(),
+        &[id.0.as_slice(), &[I3, kind], arg].concat(),
     )
 }
 #[test]
@@ -278,7 +395,7 @@ fn private_verification_precedes_all_body_decoding() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
     let h = history::alice(&raw, 1);
-    for (name, size) in [("mac", 5312), ("linked", 4624), ("withdrawMac", 3407)] {
+    for (name, size) in [("mac", 5360), ("linked", 4624), ("withdrawMac", 3407)] {
         let good = record(&v, name);
         assert_eq!(good.len(), size);
         assert!(read(&h, &good, || {}).is_some());
@@ -331,21 +448,21 @@ fn capacity_reserves_withdrawals_and_never_drops_negative_evidence() {
 }
 
 #[test]
-fn identical_public_contacts_can_have_different_private_evidence() {
+fn early_private_denial_precedes_a_public_update() {
     let v = fixtures();
     let b = bytes(&v["contact"]);
     let mut current = sample(&v, &b, 1, &["mac", "linked", "withdrawMac", "recovery"]);
     let mut stale = sample(&v, &b, 1, &["mac", "linked"]);
     let g = reference(&v, "mac");
     let j = reference(&v, "linked");
-    for n in [1, 3] {
+    for n in [2, 3] {
         current.update(history::alice(&b, n)).unwrap();
         stale.update(history::alice(&b, n)).unwrap();
         assert_eq!(current.contact.pin, stale.contact.pin);
         assert!(stale.a2(&j).is_some() && stale.signer(&g, CHAT).is_some());
         assert!(current.a2(&j).is_none() && current.signer(&g, CHAT).is_none());
     }
-    // Only the relevant signed withdrawal crosses the private route.
+    // Early private evidence can close a grant before the next public update.
     stale.import(&current.withdrawals[&g]).unwrap();
     assert!(stale.a2(&j).is_none() && stale.signer(&g, CHAT).is_none());
     assert!(stale.a2(&reference(&v, "recovery")).is_none());
@@ -362,7 +479,7 @@ fn identical_public_contacts_can_have_different_private_evidence() {
 fn new_signature_on_the_same_prefix_never_creates_another_grant_or_reopens_it() {
     let v = fixtures();
     let b = bytes(&v["contact"]);
-    let mut a = sample(&v, &b, 1, &[]);
+    let mut a = sample(&v, &b, 2, &[]);
     let mac = record(&v, "mac");
     let other = sign_test(1, "permission", &mac[..mac.len() - SIG]);
     assert_ne!(mac, other);
@@ -415,4 +532,32 @@ fn opaque_archive_and_withdrawal_sizes_are_unambiguous() {
     }
     assert!(read(&c, &statement(1, 3, &[7; 47]), || panic!()).is_none());
     assert!(read(&c, &statement(1, 3, &[7; 49]), || {}).is_none());
+}
+
+#[test]
+fn registry_work_is_reserved_before_replay_and_only_charges_new_pairs() {
+    let v = fixtures();
+    let b = bytes(&v["contact"]);
+    let mut a = sample(&v, &b, 2, &[]);
+    let mac = record(&v, "mac");
+    let g = a.metered_import(&mac, |cost| cost == 2).unwrap();
+    assert_eq!(a.metered_import(&mac, |_| panic!("duplicate")), Some(g));
+    a.import(&record(&v, "phone")).unwrap();
+    a.import(&record(&v, "linked")).unwrap();
+    a.metered_update(history::alice(&b, 2), |_| panic!("identical"))
+        .unwrap();
+    a.metered_update(history::alice(&b, 1), |_| panic!("older"))
+        .unwrap();
+    a.metered_update(history::alice(&b, 3), |cost| cost == 2)
+        .unwrap();
+    assert!(a.signer(&g, CHAT).is_some());
+    assert!(a
+        .metered_update(history::alice(&b, 5), |cost| cost < 4)
+        .is_none());
+    assert_eq!(a.contact.pin.sequence, 3);
+    assert!(a.signer(&g, CHAT).is_none()); // hold, not stale authorization
+    let mut b_reader = sample(&v, &b, 4, &[]);
+    assert!(b_reader.metered_import(&mac, |cost| cost < 4).is_none());
+    assert!(b_reader.grants.is_empty());
+    assert!(b_reader.registrations.is_empty());
 }

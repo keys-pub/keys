@@ -24,15 +24,15 @@ Require ML-KEM encapsulation key validation and strict X25519 public input check
 
 ## Signed content
 
-**Document 03 (S3).** Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. Use [I2 keys and conventions](history.md#binary-conventions). Select the signer and its authority before signing. Use the explicitly chosen owner K and Create head G₀ or an approved device K and its exact live private G with document rights. Never retry as another signer. No new event. The same rule applies to signing an Archive. An independent decryption grant is never a signer.
+**Document 03 (S3).** Let M be at most 2³⁶ bytes (64 GiB). Text is exact UTF-8 with no normalization. Files are opaque bytes. Use [I3 keys and conventions](history.md#binary-conventions). Select the signer and its authority before signing. Use the explicitly chosen owner K and Create head G₀ or an approved device K and its exact live private G with document rights. Never retry as another signer. No new event. The same rule applies to signing an Archive. An independent decryption grant is never a signer.
 
 ```
-P = K[48] || 03 || 02 || signingPublicKey[1952] || I[48] || G[48] ||
+P = K[48] || 03 || 03 || signingPublicKey[1952] || I[48] || G[48] ||
     mode[1] || binding[48] || u64(len(M)) || H(M)
 S = P || Sign65(selectedSigningSecret, D("content") || P)
 ```
 
-The two octets after K are S3 then I2. S is exactly **5,512 bytes**. Its signed prefix is 2,203 bytes and its signature is 3,309 bytes. A signature over a document digest in this fixed record still uses pure ML-DSA over the complete domain and P. Only these contexts are valid.
+The two octets after K are S3 then I3. S is exactly **5,512 bytes**. Its signed prefix is 2,203 bytes and its signature is 3,309 bytes. A signature over a document digest in this fixed record still uses pure ML-DSA over the complete domain and P. Only these contexts are valid.
 
 | Context | Object | Mode | Binding |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ The two octets after K are S3 then I2. S is exactly **5,512 bytes**. Its signed 
 
 ### Verify the header first
 
-1. **Read S only.** Select the expected context locally. For attached input read exactly 5,512 bytes before M. A detached input must end there. For a signed Archive read S from the first authenticated chunk. Require the fixed K, allowed S3 and I2 pair and a canonical public key. Recompute K and compare pinned bytes where available. Enforce a [work budget](delivery.md#resource-limits) even for local input.
+1. **Read S only.** Select the expected context locally. For attached input read exactly 5,512 bytes before M. A detached input must end there. For a signed Archive read S from the first authenticated chunk. Require the fixed K, allowed S3 and I3 pair and a canonical public key. Recompute K and compare pinned bytes where available. Enforce a [work budget](delivery.md#resource-limits) even for local input.
 2. **Authenticate the declaration.** Verify the original first 2,203 bytes with the content domain and the following signature. Only after verification interpret I, G, mode, binding, L and digest. Require the exact context, `L ≤ 2^36`, local limits, the applicable authority and approval. Never look up an unknown key automatically. A local user can explicitly request only the mathematical check. For a live push of an attached document require [D2](delivery.md#exchange) and current signer authority before Ready. A signed Archive can reveal the author only to a reader with a matching secret. Apply the [Archive checks](#opening-an-archive) after outer admission.
 3. **Receive M.** Stream exactly L bytes into protected staging under the reservation. Compare H(M) with the signed digest and require exact EOF. For an immutable attached file with a known size, also check `size = 5512 + L` before reading M. Never allocate from L alone. Verify the same bytes that will be released. Recheck authorization, destination and local policy before publishing anything. No rendering, indexing or partial output during verification.
 
@@ -51,8 +51,8 @@ S3 authenticates a **promise about bytes** before they arrive. It cannot establi
 Check four separate facts.
 
 1. **Mathematical result.** Distinguish a verified header from a complete match of the original bytes, length, digest and mode.
-2. **Authority.** Match I and R against the authenticated contact. For G₀ require R. For G require the exact [private Device certificate](devices.md#private-permissions), matching key and document rights. A standalone signature contains the verification key and reference, never the certificate. Its holder can link the signer. Without the certificate report the cryptographic result only.
-3. **Current local authority.** Check the live owner, known withdrawals, conflicts and applicable approval for that signer. Enrollment cannot change G₀. A withdrawn grant can support only a historical association. A valid signature provides no trusted signing time.
+2. **Authority.** Match I and R against the authenticated contact. For G₀ require R. For G require the exact [private Device certificate](devices.md#private-permissions), matching key and document rights. A standalone signature contains the verification key and reference, never the certificate, V or a stable slot index. Its holder can link the signer. Without the certificate report the cryptographic result only.
+3. **Current local authority.** Check the live owner, [continuous registration](devices.md#checking-one-device) for G, known withdrawals, conflicts and applicable approval for that signer. Enrollment cannot change G₀. A withdrawn grant can support only a historical association. A valid signature provides no trusted signing time.
 4. **Who checked the owner?** Show directly compared, [introduced](introductions.md) with scope, or unconfirmed. Never conflate a signature with personal verification. An unknown key can yield a mathematical result alone. Never contact a network service on open.
 
 ## MLS attachments
@@ -106,7 +106,7 @@ Each recipient slot must name an approved [Archive grant](devices.md#authorize-a
 
 MLS could deliver a key for long-term storage, but each recipient would have to save and restore that key separately. An [MLS exporter](https://www.rfc-editor.org/rfc/rfc9420.html#section-8.5) also depends on a particular group epoch. A later epoch cannot regenerate its output. Never retain old MLS state or replay a Welcome to reopen files. Follow the [MLS deletion schedule](https://www.rfc-editor.org/rfc/rfc9420.html#section-9.2).
 
-Check each directly compared recipient’s public contact and [private evidence](devices.md#sharing-and-checking-permissions). The contact alone supplies no encryption key. Show the owner and each selected J, including any offline recovery key. A separate recovery slot is optional and increases exposure. Never silently include the sender or other devices. Recheck every approval, withdrawal, custodian and key before release. If a selected grant closes, abandon the prepared object and request a new decision. A later compromise of any surviving recipient secret can expose recorded files under [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive has no forward secrecy. Prefer signed Archives. Require explicit confirmation to omit a sender signature.
+Check each directly compared recipient’s public contact and [private evidence](devices.md#sharing-and-checking-permissions). The contact alone supplies no encryption key. Show the owner and each selected J, including any offline recovery key. A separate recovery slot is optional and increases exposure. Never silently include the sender or other devices. Recheck every approval, withdrawal, device custodian’s registration and key before release. If a selected grant closes, abandon the prepared object and request a new decision. A later compromise of any surviving recipient secret can expose recorded files under [HPKE's recipient compromise limits](https://www.rfc-editor.org/rfc/rfc9180#section-9.7.4). Archive has no forward secrecy. Prefer signed Archives. Require explicit confirmation to omit a sender signature.
 
 Resolve 1–32 distinct active `(I, J)` pairs with distinct A2 public keys and components. Several can belong to one person. Randomly permute the slots. Use a fresh random 32-byte content key C and independent single-shot [HPKE Base](#suite) operations. A is the 15-byte prefix below. The first octet after the magic selects A2. The next is `00` for unsigned or `03` for S3. Reject any other combination. L counts M alone. No grant IDs are exposed in the slots.
 

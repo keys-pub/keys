@@ -170,7 +170,7 @@ fn paused_direct_can_repair_same_founder_then_readmit_the_other() {
     let mut admins = [&a.e[..48], &b.e[..48]];
     admins.sort();
     let policy = cat(&[
-        &[2, 2, 0],
+        &[2, 3, 0],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         admins[0],

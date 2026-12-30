@@ -2,15 +2,17 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "registry_tests.rs"]
+mod registry_tests;
 const OP: usize = 8 + HASH_LEN; // offset in the authenticated body
-const TERMINAL: usize = SIGNED_HEADER + OP + 1 + SIG;
-const PROOF: usize = TERMINAL + HASH_LEN;
+const SHORT: usize = SIGNED_HEADER + OP + 1 + registry::BYTES + SIG;
+const PROOF: usize = SHORT + HASH_LEN;
 const HEADER: usize = SIGNED_HEADER + PUBLIC_KEY;
 const MAX_FRAMES: usize = 1024;
-pub(super) const MAX_BUNDLE: usize = HEADER + 2 * (TERMINAL + 2) + (PROOF + 2) * (MAX_FRAMES - 2);
-pub(super) const CREATED_END: usize = HEADER + 2 + TERMINAL;
-// Public fixtures contain only Create, Introduce, WithdrawIntroduction and Retire.
-pub(super) const ENDS: [usize; 4] = [5418, 8883, 12348, 15765];
+pub(super) const MAX_BUNDLE: usize = HEADER + 2 * (SHORT + 2) + (PROOF + 2) * (MAX_FRAMES - 2);
+pub(super) const CREATED_END: usize = HEADER + 2 + SHORT;
+// Create, Introduce, WithdrawIntroduction, Update and Retire.
+pub(super) const ENDS: [usize; 5] = [5834, 9715, 13596, 17429, 21262];
 pub(super) fn alice(bundle: &[u8], seq: usize) -> History<'_> {
     replay(&bundle[..ENDS[seq - 1]]).unwrap()
 }
@@ -22,9 +24,9 @@ fn receive<T>(
     owner: &Public,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Option<T> {
-    if !matches!(frame.len(), TERMINAL | PROOF)
+    if !matches!(frame.len(), SHORT | PROOF)
         || frame[..ID_LEN] != id.0
-        || frame[ID_LEN] != I2
+        || frame[ID_LEN] != I3
         || identity_id(owner) != *id
     {
         return None;
@@ -56,7 +58,7 @@ impl Proof {
             Self::Claim => "claim",
             Self::Introduction => "introduction",
         };
-        hash(&input(domain, &[owner.as_slice(), &[I2], opening].concat()))
+        hash(&input(domain, &[owner.as_slice(), &[I3], opening].concat()))
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +112,70 @@ pub(super) struct History<'a> {
     pub proofs: Proofs,
     pub retired: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Registration {
+    Never,
+    Active,
+    Closed,
+    Reappeared,
+}
+
 impl History<'_> {
+    // Replay every intervening snapshot, including on first disclosure of
+    // a certificate. A newer matching tip cannot erase an earlier omission.
+    pub(super) fn registration(&self, grant: &HashBytes, secret: &HashBytes) -> Registration {
+        self.scan_registration(grant, secret, 0, Registration::Never)
+    }
+    // The caller has checked that this history extends the exact cached prefix.
+    pub(super) fn scan_registration(
+        &self,
+        grant: &HashBytes,
+        secret: &HashBytes,
+        start: usize,
+        mut status: Registration,
+    ) -> Registration {
+        use Registration::*;
+        for p in &self.prefixes[start..] {
+            let present = registry::contains(
+                &p[..registry::CONTEXT],
+                &p[p.len() - registry::BYTES..],
+                grant,
+                secret,
+            );
+            status = match (status, present) {
+                (Never, false) => Never,
+                (Never | Active, true) => Active,
+                (Active | Closed, false) => Closed,
+                (Closed, true) | (Reappeared, _) => Reappeared,
+            };
+        }
+        status
+    }
+
+    // Owner-only rule. Keep eight Update frames available regardless of
+    // occupancy. Inside that reserve, only close rights or retire.
+    pub(super) fn writer_room(&self, op: u8, enrolling: bool, closing: bool) -> bool {
+        if self.retired {
+            return false;
+        }
+        if op == 3 {
+            return self.pin.sequence < MAX_FRAMES as u64;
+        }
+        let current = self.proofs.open_count();
+        let open = match op {
+            4 | 9 => current + 1,
+            5 | 10 if current > 0 => current - 1,
+            11 => current,
+            _ => return false,
+        };
+        let Some(next) = self.pin.sequence.checked_add(1) else {
+            return false;
+        };
+        room_to_close(next, open + registry::CAPACITY)
+            || (!enrolling
+                && (matches!(op, 5 | 10) || (op == 11 && closing))
+                && room_to_close(next, open))
+    }
     fn room(&self) -> bool {
         room_to_close(self.pin.sequence, self.proofs.open_count())
     }
@@ -124,13 +189,48 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
     metered_replay(bundle, |_, _| true)
 }
 
+// Use the same structural checks when reserving a local update and when
+// replaying a signed event. The sets are tentative until the entire input passes.
+#[derive(Default)]
+struct Seen<'a> {
+    nonces: BTreeSet<&'a [u8]>,
+    slots: BTreeSet<&'a [u8]>,
+}
+impl<'a> Seen<'a> {
+    fn insert(&mut self, p: &'a [u8]) -> Option<()> {
+        let snapshot = p.get(p.len().checked_sub(registry::BYTES)?..)?;
+        let (nonce, slots) = snapshot.split_at(registry::NONCE);
+        if !self.nonces.insert(nonce) {
+            return None;
+        }
+        let mut previous = None;
+        for slot in slots.chunks_exact(HASH_LEN) {
+            if previous.is_some_and(|v| v >= slot) || !self.slots.insert(slot) {
+                return None;
+            }
+            previous = Some(slot);
+        }
+        Some(())
+    }
+}
+impl History<'_> {
+    pub(super) fn fresh_snapshot(&self, p: &[u8]) -> bool {
+        let mut seen = Seen::default();
+        self.prefixes
+            .iter()
+            .copied()
+            .chain([p])
+            .all(|x| seen.insert(x).is_some())
+    }
+}
+
 // The callback reserves work before touching the next signed frame in
 // already bounded staging. Denial discards the entire tentative import.
 fn metered_replay(
     bundle: &[u8],
     mut allow: impl FnMut(usize, usize) -> bool,
 ) -> Option<History<'_>> {
-    if !(CREATED_END..=MAX_BUNDLE).contains(&bundle.len()) || bundle[ID_LEN] != I2 {
+    if !(CREATED_END..=MAX_BUNDLE).contains(&bundle.len()) || bundle[ID_LEN] != I3 {
         return None;
     }
     let (header, mut rest) = bundle.split_at(HEADER);
@@ -146,7 +246,7 @@ fn metered_replay(
         prefixes: vec![],
         heads: vec![],
         pin: Checkpoint {
-            profile: I2,
+            profile: I3,
             id: id.0,
             sequence: 0,
             head: id.0,
@@ -155,13 +255,14 @@ fn metered_replay(
         proofs: Proofs::default(),
     };
     let mut seen_heads = BTreeSet::new();
+    let mut seen = Seen::default();
     while !rest.is_empty() {
         if state.retired || state.prefixes.len() == MAX_FRAMES {
             return None;
         }
         let (len, suffix) = rest.split_at_checked(2)?;
         let size = u16::from_be_bytes(len.try_into().ok()?) as usize;
-        if !matches!(size, TERMINAL | PROOF)
+        if !matches!(size, SHORT | PROOF)
             || size > suffix.len()
             || !allow(bundle.len() - suffix.len(), size)
         {
@@ -173,13 +274,14 @@ fn metered_replay(
             (body[..8] == next.to_be_bytes() && body[8..OP] == state.pin.head).then_some(body[OP])
         })??;
         let prefix = &frame[..frame.len() - SIG];
-        let arg = &prefix[SIGNED_HEADER + OP + 1..];
+        seen.insert(prefix)?;
+        let arg = &prefix[SIGNED_HEADER + OP + 1..prefix.len() - registry::BYTES];
         let head = hash(&input("head", prefix));
         if (next == 1) != (op == 1) || !seen_heads.insert(head) {
             return None;
         }
         match op {
-            1 if arg.is_empty() => {}
+            1 | 11 if arg.is_empty() => {}
             3 if arg.is_empty() => {
                 state.retired = true;
                 state.proofs.retire();
@@ -232,40 +334,50 @@ pub(super) fn append(bundle: &[u8], frame: &[u8]) -> Vec<u8> {
     [bundle, &(frame.len() as u16).to_be_bytes(), frame].concat()
 }
 pub(super) fn issue(bundle: &[u8], owner: u8, op: u8, arg: &[u8]) -> Vec<u8> {
+    with_devices(bundle, owner, op, arg, &[])
+}
+pub(super) fn with_devices(
+    bundle: &[u8],
+    owner: u8,
+    op: u8,
+    arg: &[u8],
+    devices: &[(HashBytes, HashBytes)],
+) -> Vec<u8> {
     let pin = replay(bundle).unwrap().pin;
-    let p = [
+    let mut p = [
         pin.id.as_slice(),
-        &[I2],
+        &[I3],
         &(pin.sequence + 1).to_be_bytes(),
         &pin.head,
         &[op],
         arg,
     ]
     .concat();
+    p.extend(registry::build(&p[..registry::CONTEXT], devices).unwrap());
     append(bundle, &sign_test(owner, "history", &p))
 }
 
 #[test]
-fn swift_history_contains_only_public_statements() {
+fn swift_history_has_a_fixed_registry_on_every_event() {
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
-    assert_eq!(bundle.len(), ENDS[3]);
+    assert_eq!(bundle.len(), ENDS[4]);
     assert_eq!(
-        (HEADER, TERMINAL, PROOF, MAX_BUNDLE),
-        (2001, 3415, 3463, 3550065)
+        (HEADER, SHORT, PROOF, MAX_BUNDLE),
+        (2001, 3831, 3879, 3976049)
     );
     let mut last = None;
-    for n in 1..=4 {
+    for n in 1..=5 {
         let h = alice(&bundle, n);
         assert_eq!(h.pin.sequence, n as u64);
         assert_eq!(h.pin.head.as_slice(), bytes(&v["heads"][n - 1]));
         assert_eq!(h.owner, signing(1).encode().as_slice());
         assert_eq!(h.pin.id.as_slice(), bytes(&v["identity"]));
-        assert_eq!(h.retired, n == 4);
+        assert_eq!(h.retired, n == 5);
         if let Some(old) = last {
             assert_eq!(
                 compare(&old, &h),
-                if n == 4 {
+                if n == 5 {
                     Change::Retire
                 } else {
                     Change::Extension
@@ -284,7 +396,7 @@ fn reject_before_decoding() {
     let owner = signing(1);
     let id = identity_id(&owner);
     assert!(receive(f, &id, &owner, |b| b[OP] == 1).unwrap());
-    for i in [0, 47, 48, 49, 57, 105, 106, TERMINAL - 1] {
+    for i in [0, 47, 48, 49, 57, 105, 106, SHORT - 1] {
         let mut bad = f.to_vec();
         bad[i] ^= 1;
         assert!(receive(&bad, &id, &owner, |_| panic!(
@@ -293,7 +405,7 @@ fn reject_before_decoding() {
         .is_none());
     }
     assert!(receive(f, &id, &signing(4), |_| panic!()).is_none());
-    assert!(receive(&f[..TERMINAL - 1], &id, &owner, |_| panic!()).is_none());
+    assert!(receive(&f[..SHORT - 1], &id, &owner, |_| panic!()).is_none());
 }
 
 #[test]
@@ -345,14 +457,15 @@ fn signature_alone_cannot_authorize_bad_history() {
     }
     let id = first.pin.id;
     for (seq, prev, op) in [(1, id, 3), (0, id, 1), (1, [0; 48], 1), (2, id, 1)] {
-        let p = [
+        let mut p = [
             id.as_slice(),
-            &[I2],
+            &[I3],
             &(seq as u64).to_be_bytes(),
             &prev,
             &[op],
         ]
         .concat();
+        p.extend(registry::build(&p[..registry::CONTEXT], &[]).unwrap());
         assert!(replay(&append(&start[..HEADER], &sign_test(1, "history", &p))).is_none());
     }
     assert!(replay(&issue(start, 4, 3, &[])).is_none());
@@ -386,7 +499,7 @@ fn compare_verified_prefixes_not_randomized_signature_bytes() {
 fn a_longer_conflicting_chain_or_retirement_cannot_choose_a_fork() {
     let b = bytes(&fixtures()["contact"]);
     let fork = issue(&b[..CREATED_END], 1, 3, &[]);
-    for n in [2, 3, 4] {
+    for n in [2, 3, 4, 5] {
         let a = alice(&b, n);
         let t = replay(&fork).unwrap();
         assert_eq!(compare(&a, &t), Change::Conflict);
@@ -481,7 +594,7 @@ fn verified_public_contact_intervals_reconstruct_the_same_state() {
             n += 1;
         }
     }
-    assert_eq!(n, 6);
+    assert_eq!(n, 10);
 }
 #[test]
 fn compare_the_result_and_retain_existing_pins_and_conflicts() {
@@ -518,7 +631,7 @@ fn bounded_replay_charges_each_event_and_stops_on_the_first_failure() {
         charged.len() <= 1
     })
     .is_none());
-    assert_eq!(charged, [(HEADER + 2, TERMINAL), (CREATED_END + 2, PROOF)]);
+    assert_eq!(charged, [(HEADER + 2, SHORT), (CREATED_END + 2, PROOF)]);
     let mut broken = raw;
     broken[CREATED_END - 1] ^= 1;
     let mut checks = 0;
@@ -528,7 +641,7 @@ fn bounded_replay_charges_each_event_and_stops_on_the_first_failure() {
     })
     .is_none());
     assert_eq!(checks, 1);
-    for length in [0, TERMINAL - 1, TERMINAL + 1, PROOF - 1, PROOF + 1, 65535] {
+    for length in [0, SHORT - 1, SHORT + 1, PROOF - 1, PROOF + 1, 65535] {
         broken[HEADER..HEADER + 2].copy_from_slice(&(length as u16).to_be_bytes());
         assert!(metered_replay(&broken, |_, _| panic!(
             "invalid frame billed as a signature"
