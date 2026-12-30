@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 
 #[path = "reconnect.rs"]
 mod reconnect;
+#[path = "retention.rs"]
+mod retention;
 
 const fn e(person: u8, grant: u8) -> E {
     E {
@@ -46,9 +48,11 @@ struct Parent {
     transcript: Id,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Change {
-    Evict(Id),
+    // Canonical owner set derived from the authenticated parent indices.
+    // Static slices are used only for these fixed, provider-checked fixtures.
+    Evict(&'static [Id]),
     Prune(E),
     Add(E),
     Refresh,
@@ -56,7 +60,7 @@ enum Change {
 }
 use Change::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Candidate {
     parent: Parent,
     author: E,
@@ -71,7 +75,7 @@ const fn change(parent: Parent, author: E, change: Change, label: u8) -> Candida
         content: [label; HASH_LEN],
     }
 }
-const REMOVE: Candidate = change(BASE, AM, Evict(CAROL.owner), 7);
+const REMOVE: Candidate = change(BASE, AM, Evict(&[CAROL.owner]), 7);
 const ADD: Candidate = change(BASE, BOB, Add(EVE), 8);
 
 impl Candidate {
@@ -85,7 +89,7 @@ impl Candidate {
         (priority, self.author)
     }
 
-    // An Evict stands for a whole owner. A Prune needs independent evidence.
+    // An Evict covers every device of every targeted owner. A Prune needs independent evidence.
     // Admission, repair consent and crypto are checked before this policy layer.
     fn apply(&self, roster: &Roster, admins: &[Id], revoked: &Roster) -> Option<Roster> {
         if !(1..=8).contains(&admins.len())
@@ -98,11 +102,15 @@ impl Candidate {
         let admin = admins.contains(&self.author.owner);
         let mut next = roster.clone();
         match self.change {
-            Evict(i) if admin && i != self.author.owner => {
-                next.retain(|x| x.owner != i);
-                if next.len() == roster.len() {
-                    return None;
-                }
+            Evict(owners)
+                if admin
+                    && !owners.is_empty()
+                    && owners.len() <= roster.len()
+                    && owners.is_sorted_by(|a, b| a < b)
+                    && !owners.contains(&self.author.owner)
+                    && owners.iter().all(|i| roster.iter().any(|e| e.owner == *i)) =>
+            {
+                next.retain(|x| owners.binary_search(&x.owner).is_err());
             }
             Prune(e) if revoked.contains(&e) && e != self.author && next.remove(&e) => {}
             Add(e)
@@ -138,8 +146,9 @@ enum Decision {
     Suspend,
     Removed,
     Install {
-        winner: E,
-        release_welcome: bool,
+        selected: Box<Candidate>,
+        // A withheld destination is work for the final gate, never permission.
+        held_welcome: Option<E>,
         unresolved_removal: bool,
     },
 }
@@ -206,7 +215,7 @@ impl Round {
             || self
                 .candidates
                 .iter()
-                .any(|c| matches!(c.change,Evict(i) if next.iter().any(|e|e.owner==i)));
+                .any(|c| matches!(c.change,Evict(owners) if next.iter().any(|e|owners.contains(&e.owner))));
         self.removals.extend(
             self.candidates
                 .iter()
@@ -219,10 +228,11 @@ impl Round {
             return Decision::Removed;
         }
         Decision::Install {
-            winner: winner.author,
-            release_welcome: winner.author == self.local
-                && matches!(winner.change, Add(_) | Repair(_))
-                && !unresolved_removal,
+            selected: Box::new(winner),
+            held_welcome: match winner.change {
+                Add(e) | Repair(e) if winner.author == self.local => Some(e),
+                _ => None,
+            },
             unresolved_removal,
         }
     }
@@ -253,8 +263,8 @@ fn any_current_administrator_can_act_while_the_others_are_offline() {
     assert_eq!(
         r.finish(true),
         Decision::Install {
-            winner: BOB,
-            release_welcome: true,
+            selected: Box::new(ADD),
+            held_welcome: Some(EVE),
             unresolved_removal: false
         }
     );
@@ -288,7 +298,7 @@ fn a_non_admin_can_only_prune_proven_withdrawals() {
     assert!(!prune.matches_removes(&initial(), &[AM, AP], &revoked));
     let after = prune.apply(&initial(), &ADMINS, &revoked).unwrap();
     assert!(after.contains(&AP) && !after.contains(&AM));
-    for op in [Evict(AM.owner), Add(EVE), Prune(AP), Repair(AM)] {
+    for op in [Evict(&[AM.owner]), Add(EVE), Prune(AP), Repair(AM)] {
         assert!(change(BASE, CAROL, op, 10)
             .apply(&initial(), &ADMINS, &revoked)
             .is_none());
@@ -321,8 +331,8 @@ fn every_pending_removal_blocks_old_audience_releases() {
     assert_eq!(
         r.finish(true),
         Decision::Install {
-            winner: BOB,
-            release_welcome: false,
+            selected: Box::new(ADD),
+            held_welcome: Some(EVE),
             unresolved_removal: true
         }
     );
@@ -337,7 +347,7 @@ fn exact_parent_and_author_required() {
     let mut r = Round::new(BOB);
     for candidate in [
         change(BASE, EVE, Refresh, 0),
-        change(BASE, AM, Evict(AM.owner), 0),
+        change(BASE, AM, Evict(&[AM.owner]), 0),
         change(BASE, CAROL, Add(EVE), 0),
         change(BASE, BOB, Repair(BOB), 0),
         change(Parent { epoch: 8, ..BASE }, AM, Refresh, 0),
@@ -375,8 +385,8 @@ fn a_losing_add_never_releases_its_welcome() {
         assert_eq!(
             r.finish(true),
             Decision::Install {
-                winner: AM,
-                release_welcome: false,
+                selected: Box::new(REMOVE),
+                held_welcome: None,
                 unresolved_removal: false
             }
         );
@@ -385,7 +395,7 @@ fn a_losing_add_never_releases_its_welcome() {
 
 #[test]
 fn tied_sibling_devices_are_different_authors() {
-    let sibling = change(BASE, AP, Evict(DAN.owner), 9);
+    let sibling = change(BASE, AP, Evict(&[DAN.owner]), 9);
     for batch in [[REMOVE, sibling], [sibling, REMOVE]] {
         let mut r = Round::new(BOB);
         for c in batch {
@@ -394,15 +404,15 @@ fn tied_sibling_devices_are_different_authors() {
         assert_eq!(
             r.finish(true),
             Decision::Install {
-                winner: AM,
-                release_welcome: false,
+                selected: Box::new(REMOVE),
+                held_welcome: None,
                 unresolved_removal: true
             }
         );
     }
     let mut later = AM;
     later.grant[47] += 1;
-    assert!(REMOVE.rank() < change(BASE, later, Evict(DAN.owner), 9).rank());
+    assert!(REMOVE.rank() < change(BASE, later, Evict(&[DAN.owner]), 9).rank());
 }
 
 #[test]
@@ -424,7 +434,7 @@ fn a_late_message_cannot_rewind_an_installed_state() {
     r.observe(ADD);
     assert!(matches!(
         r.finish(true),
-        Decision::Install { winner: BOB, .. }
+        Decision::Install { selected, .. } if *selected == ADD
     ));
     r.observe(REMOVE);
     assert_eq!(r.finish(true), Decision::Closed);

@@ -1,6 +1,8 @@
 //! Private MLS transitions with fresh in-memory credentials. The independent
 //! approval, identity, evidence and persistence rules have separate model tests.
 use super::*;
+#[path = "delivery.rs"]
+mod delivery;
 use openmls::ciphersuite::hash_ref::ProposalRef;
 use openmls_traits::random::OpenMlsRand;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -64,6 +66,16 @@ fn parties<const N: usize>() -> [Enrollee; N] {
 #[test]
 #[ignore = "real clock expiry"]
 fn two_delayed_joins_in_one_founding_batch() {
+    joint_replacement(false);
+}
+#[test]
+#[ignore = "real clock expiry"]
+fn joint_replacement_keeps_the_successful_device() {
+    joint_replacement(true);
+}
+// Both targets missed their founding Welcome. In the interrupted case,
+// one finishes the joint replacement and one has to try again alone.
+fn joint_replacement(interrupted: bool) {
     use openmls::treesync::errors::{LeafNodeValidationError, LifetimeError};
     let all = parties::<3>();
     let [a, b, c] = &all;
@@ -152,6 +164,46 @@ fn two_delayed_joins_in_one_founding_batch() {
     assert_eq!(pending.add_proposals().count(), 2);
     assert!(pending.update_path_leaf_node().is_some());
     ag.merge_pending_commit(p).unwrap();
+    if interrupted {
+        let mut bg = StagedWelcome::new_from_welcome(
+            &b.provider,
+            cfg.join_config(),
+            single(&welcome, &new[0], a),
+            None,
+        )
+        .unwrap()
+        .into_group(&b.provider)
+        .unwrap();
+        delivery::equal(&ag, &bg);
+        let other = single(&welcome, &new[1], a);
+        let pending =
+            StagedWelcome::new_from_welcome(&c.provider, cfg.join_config(), other.clone(), None)
+                .unwrap();
+        drop(pending);
+        assert!(matches!(
+            StagedWelcome::new_from_welcome(&c.provider, cfg.join_config(), other, None),
+            Err(WelcomeError::NoMatchingKeyPackage)
+        ));
+        assert!(MlsGroup::load(c.provider.storage(), ag.group_id())
+            .unwrap()
+            .is_none());
+        // Resolve C's known outcome, authorize a new singleton offer and replace only C.
+        let (next_key, commit, next_welcome) = replace_leaf(&mut ag, a, c, &policy);
+        assert_ne!(next_key.public(), ck.public());
+        step(&b.provider, &mut bg, &commit);
+        let mut cg = join(&c.provider, &cfg, &next_welcome);
+        delivery::equal(&ag, &bg);
+        delivery::equal(&cg, &bg);
+        assert_eq!(cg.epoch().as_u64(), 3);
+        let text = content();
+        let out = bg
+            .create_message(&b.provider, &bk.signer(b.provider.crypto()), &text)
+            .unwrap();
+        deliver(&a.provider, &mut ag, &out, &text);
+        deliver(&c.provider, &mut cg, &out, &text);
+        println!("Joint replacement installed for B and C at 2. B joined. Interrupted C alone received a fresh replacement at 3. B kept the existing leaf and delivered to A and C.");
+        return;
+    }
     let mut result = Vec::new();
     for (x, pkg, signer) in [(b, &new[0], &bk), (c, &new[1], &ck)] {
         let g = StagedWelcome::new_from_welcome(

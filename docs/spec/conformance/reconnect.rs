@@ -7,6 +7,8 @@ use super::super::{
 };
 #[path = "decisions.rs"]
 mod decisions;
+#[path = "release.rs"]
+mod release;
 #[path = "repair.rs"]
 mod repair;
 use super::*;
@@ -35,23 +37,28 @@ fn path(items: &[Candidate]) -> Path<'_> {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 struct Removal {
     subject: Id,
-    parent: Parent,
-    signer: E,
-    signed: Id,
-}
-fn removal(c: Candidate) -> Removal {
-    let Evict(subject) = c.change else {
-        panic!("expected a verified whole-person removal")
-    };
-    Removal {
-        subject,
-        parent: c.parent,
-        signer: c.author,
-        signed: c.content,
-    }
+    action: Candidate,
 }
 
-#[derive(Default)]
+fn removals(action: Candidate) -> impl Iterator<Item = Removal> {
+    let Evict(targets) = action.change else {
+        panic!("expected a verified whole-person removal")
+    };
+    targets
+        .iter()
+        .map(move |&subject| Removal { subject, action })
+}
+
+// Convenience only for the singleton fixtures. A batch never uses one target
+// as a substitute for the full signed removal set.
+fn removal(action: Candidate) -> Removal {
+    let mut set = removals(action);
+    let only = set.next().unwrap();
+    assert!(set.next().is_none());
+    only
+}
+
+#[derive(Default, Clone)]
 struct Ledger {
     pending: BTreeSet<Removal>,
     // Locally checked historical views keyed by the original signed step.
@@ -70,6 +77,9 @@ struct Plan {
     preferred: Parent,
     split: bool,
     pending: Roster,
+    // Independent withdrawals can still be processed with no live admin.
+    prune: Roster,
+    has_admin: bool,
     remaining: Roster,
     invite_again: Roster,
     continuous: Roster,
@@ -83,7 +93,6 @@ enum Hold {
     ConflictingActions,
     Authority,
     ReviewReturn,
-    NoAdministrator,
 }
 
 // All paths start at the same locally checked point. Carried whole-person
@@ -124,9 +133,8 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
     let mut edges = BTreeMap::new();
     let mut known = BTreeMap::new();
     let mut evidence = BTreeSet::new();
-    let mut entries = BTreeSet::new();
+    let mut entries: BTreeMap<Id, BTreeSet<(E, Parent)>> = BTreeMap::new();
     let mut interrupted = Roster::new();
-    let mut admissions = Roster::new();
     let mut checked = Vec::new();
     for p in paths {
         let mut closures = Roster::new();
@@ -161,13 +169,13 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
             // a later re-entry. It is still subject to the local journal.
             match item.change {
                 Evict(_) => {
-                    evidence.insert(removal(item));
+                    evidence.insert(item);
                 }
                 Add(e) => {
-                    entries.insert((e, advance(item).ok_or(Hold::MissingEvidence)?));
-                    if index >= shared {
-                        admissions.insert(e);
-                    }
+                    entries
+                        .entry(e.owner)
+                        .or_default()
+                        .insert((e, advance(item).ok_or(Hold::MissingEvidence)?));
                 }
                 _ => {}
             }
@@ -203,8 +211,14 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
     let split = !stranded.is_empty();
     // Preserve obligations independently from history selection. Verify
     // every remembered resolution against this exact continuing lineage.
-    evidence.extend(&ledger.pending);
-    evidence.extend(ledger.settled.keys());
+    // Resolve one proof per signed action, even if only one of its per-owner
+    // settlements was replayed. Invalid partial or conflicting records hold.
+    for proof in ledger.pending.iter().chain(ledger.settled.keys()) {
+        if !matches!(proof.action.change,Evict(set) if set.contains(&proof.subject)) {
+            return Err(Hold::ConflictingActions);
+        }
+        evidence.insert(proof.action);
+    }
     let mut snapshots = BTreeMap::from([(BASE, initial())]);
     let mut current = initial();
     for &item in chosen.items {
@@ -213,66 +227,100 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
             .ok_or(Hold::Authority)?;
         snapshots.insert(advance(item).ok_or(Hold::MissingEvidence)?, current.clone());
     }
-    let position = |point| chosen.items.iter().position(|&c| advance(c) == Some(point));
-    let mut removals = BTreeSet::new();
+    // Index verified ancestry once. These intervals relate nodes only inside
+    // this locally reconstructed tree. Epoch numbers do not order siblings.
+    let mut children: BTreeMap<Parent, Vec<Parent>> = BTreeMap::new();
+    for (&child, edge) in &edges {
+        children.entry(edge.parent).or_default().push(child);
+    }
+    let mut intervals = BTreeMap::new();
+    let mut todo = vec![(BASE, None)];
+    let mut tick = 0;
+    while let Some((at, opened)) = todo.pop() {
+        tick += 1;
+        if let Some(start) = opened {
+            intervals.insert(at, (start, tick));
+        } else {
+            todo.push((at, Some(tick)));
+            for &child in children.get(&at).into_iter().flatten() {
+                todo.push((child, None));
+            }
+        }
+    }
+    let precedes = |a: Parent, b: Parent| matches!((intervals.get(&a),intervals.get(&b)),(Some((l,r)),Some((x,y))) if l<=x && y<=r);
+    let first_presence = snapshots
+        .iter()
+        .flat_map(|(at, r)| r.iter().map(move |e| (e.owner, at.epoch)))
+        .fold(BTreeMap::new(), |mut first, (owner, n)| {
+            first
+                .entry(owner)
+                .and_modify(|prev: &mut u64| *prev = (*prev).min(n))
+                .or_insert(n);
+            first
+        });
+    let mut due = BTreeSet::new();
     let mut settled = BTreeMap::new();
     let mut outstanding = BTreeSet::new();
-    let mut authors = BTreeMap::new();
-    for proof in evidence {
-        if authors
-            .insert((proof.parent, proof.signer), proof.signed)
-            .is_some_and(|id| id != proof.signed)
-        {
-            return Err(Hold::ConflictingActions);
-        }
-        if authors.len() > 1024 {
-            return Err(Hold::EvidenceLimit);
-        }
-        if proof.parent.group != BASE.group {
+    if evidence.len() > 1024 {
+        return Err(Hold::EvidenceLimit);
+    }
+    let mut excluded = BTreeSet::new();
+    for action in evidence {
+        if action.parent.group != BASE.group {
             return Err(Hold::MissingEvidence);
         }
         if known
-            .get(&(proof.parent, proof.signer))
-            .is_some_and(|known| {
-                known.content != proof.signed || known.change != Evict(proof.subject)
-            })
+            .insert((action.parent, action.author), action)
+            .is_some_and(|prior| prior != action)
         {
             return Err(Hold::ConflictingActions);
         }
-        let subject = proof.subject;
-        let absent = |r: &Roster| r.iter().all(|e| e.owner != subject);
-        if let Some(&at) = ledger.settled.get(&proof) {
-            if !absent(snapshots.get(&at).ok_or(Hold::MissingEvidence)?) {
-                return Err(Hold::ReviewReturn);
-            }
-            for &(entry, point) in entries.iter().filter(|(e, _)| e.owner == subject) {
-                // Both points must belong to the verified same path. An
-                // unreviewed or concurrent return is not a continuation.
-                let entry_index = position(point).ok_or(Hold::ReviewReturn)?;
-                if chosen.items[entry_index].change != Add(entry)
-                    || (entry_index >= position(at).ok_or(Hold::ReviewReturn)?
-                        && !ledger.returns.contains(&(entry, point)))
-                {
+        if known.len() > 1024 {
+            return Err(Hold::EvidenceLimit);
+        }
+        let fully_checked =
+            edges.get(&advance(action).ok_or(Hold::MissingEvidence)?) == Some(&action);
+        for proof in removals(action) {
+            let subject = proof.subject;
+            excluded.insert(subject);
+            let absent = |r: &Roster| r.iter().all(|x| x.owner != subject);
+            let checkpoint = ledger.settled.get(&proof).copied();
+            if let Some(at) = checkpoint {
+                if !absent(snapshots.get(&at).ok_or(Hold::MissingEvidence)?) {
                     return Err(Hold::ReviewReturn);
                 }
             }
-            settled.insert(proof, at);
-        } else {
-            // Only a provably earlier Add can precede this unsettled
-            // removal. A concurrent one or a later return requires review.
-            for &(_, point) in entries.iter().filter(|(e, _)| e.owner == subject) {
-                // Compare against the ORIGINAL parent. A losing Evict need
-                // never have been installed on the chosen path (or anywhere).
-                position(point).ok_or(Hold::ReviewReturn)?; // Unordered off-path returns still require review.
-                let mut ancestor = proof.parent;
-                while ancestor != point {
-                    ancestor = edges.get(&ancestor).ok_or(Hold::ReviewReturn)?.parent;
+            for &(entry, point) in entries.get(&subject).into_iter().flatten() {
+                if !snapshots.contains_key(&point) {
+                    // The admission and its end are both on the discarded path.
+                    // Require the complete segment and no membership on the chosen
+                    // lineage through exclusion. A detached hint is insufficient.
+                    if fully_checked
+                        && precedes(point, action.parent)
+                        && first_presence
+                            .get(&subject)
+                            .is_none_or(|&n| n > checkpoint.unwrap_or(chosen.advertised).epoch)
+                    {
+                        continue;
+                    }
+                    return Err(Hold::ReviewReturn);
+                }
+                if let Some(at) = checkpoint {
+                    let approved_return =
+                        precedes(at, point) && ledger.returns.contains(&(entry, point));
+                    if !(precedes(point, at) || approved_return) {
+                        return Err(Hold::ReviewReturn);
+                    }
+                } else if !precedes(point, action.parent) {
+                    return Err(Hold::ReviewReturn);
                 }
             }
-            if absent(roster) {
+            if let Some(at) = checkpoint {
+                settled.insert(proof, at);
+            } else if absent(roster) {
                 settled.insert(proof, chosen.advertised);
             } else {
-                removals.insert(subject);
+                due.insert(subject);
                 outstanding.insert(proof);
             }
         }
@@ -280,19 +328,25 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
     let (pending, remaining): (Roster, Roster) = roster
         .iter()
         .copied()
-        .partition(|e| revoked.contains(e) || removals.contains(&e.owner));
-    if !remaining.iter().any(|e| ADMINS.contains(&e.owner)) {
-        return Err(Hold::NoAdministrator);
-    }
+        .partition(|e| revoked.contains(e) || due.contains(&e.owner));
+    let has_admin = remaining.iter().any(|e| ADMINS.contains(&e.owner));
+    let prune = roster.intersection(revoked).copied().collect();
     let continuous: Roster = at_split
         .intersection(&remaining)
         .filter(|e| !interrupted.contains(e))
         .copied()
         .collect();
-    let invite_again = admissions
-        .difference(roster)
-        .filter(|e| !removals.contains(&e.owner) && !revoked.contains(e))
-        .copied()
+    let invite_again = entries
+        .into_values()
+        .flatten()
+        .filter(|(e, point)| {
+            has_admin
+                && !snapshots.contains_key(point)
+                && !roster.contains(e)
+                && !excluded.contains(&e.owner)
+                && !revoked.contains(e)
+        })
+        .map(|(e, _)| e)
         .collect();
     Ok(Plan {
         outstanding,
@@ -300,6 +354,8 @@ fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Result<Plan, Hold>
         preferred: chosen.advertised,
         split,
         pending,
+        prune,
+        has_admin,
         remaining,
         invite_again,
         continuous,
@@ -311,6 +367,31 @@ fn decide(paths: &[Path]) -> Result<Plan, Hold> {
 }
 
 #[test]
+fn the_evidence_budget_counts_unique_actions_across_the_path_and_journal() {
+    let mut items = Vec::new();
+    let mut at = BASE;
+    for n in 0..1024_u64 {
+        let mut step = change(at, AM, Refresh, 0);
+        step.content[..8].copy_from_slice(&n.to_be_bytes());
+        at = advance(step).unwrap();
+        items.push(step);
+    }
+    let p = path(&items);
+    assert!(decide(&[p, p]).is_ok());
+    let mut ledger = Ledger::default();
+    // A separate, previously verified sibling costs one more transition,
+    // even if it targets both owners and arrives through the journal.
+    let other = change(BASE, BOB, Evict(&[CAROL.owner, DAN.owner]), 10);
+    ledger.pending.extend(removals(other));
+    let within = plan(&[path(&items[..1023])], &Roster::new(), &ledger).unwrap();
+    assert_eq!(within.outstanding.len(), 2);
+    assert_eq!(
+        plan(&[p], &Roster::new(), &ledger),
+        Err(Hold::EvidenceLimit)
+    );
+}
+
+#[test]
 fn an_ordinary_prefix_only_needs_catch_up() {
     let p = decide(&[path(&[]), path(&[ADD])]).unwrap();
     assert!(!p.split && p.stranded.is_empty());
@@ -319,7 +400,7 @@ fn an_ordinary_prefix_only_needs_catch_up() {
 }
 #[test]
 fn both_expulsions_cover_all_devices_in_either_delivery_order() {
-    let other = change(BASE, BOB, Evict(DAN.owner), 10);
+    let other = change(BASE, BOB, Evict(&[DAN.owner]), 10);
     let a = [REMOVE];
     let b = [other];
     let p = decide(&[path(&a), path(&b)]).unwrap();
@@ -328,7 +409,7 @@ fn both_expulsions_cover_all_devices_in_either_delivery_order() {
     assert_eq!(p.remaining, Roster::from([AM, AP, BOB]));
     assert_eq!(p.pending, Roster::from([DAN]));
     assert_eq!(p.outstanding, BTreeSet::from([removal(other)]));
-    let next = [REMOVE, change(p.preferred, AM, Evict(DAN.owner), 11)];
+    let next = [REMOVE, change(p.preferred, AM, Evict(&[DAN.owner]), 11)];
     let done = decide(&[path(&next), path(&b)]).unwrap();
     assert!(done.pending.is_empty());
     assert!(done.outstanding.is_empty());
@@ -383,7 +464,7 @@ fn a_longer_fork_or_losing_add_cannot_reinstate_a_person() {
 #[test]
 fn all_three_fork_orders_keep_the_same_people_and_devices() {
     let a = [REMOVE];
-    let b = [change(BASE, AP, Evict(DAN.owner), 10)];
+    let b = [change(BASE, AP, Evict(&[DAN.owner]), 10)];
     let c = [ADD];
     let branches = [path(&a), path(&b), path(&c)];
     let plan = decide(&branches).unwrap();
@@ -433,21 +514,18 @@ fn incomplete_evidence_or_a_conflicting_readmission_does_not_choose_a_fallback()
             pending: BTreeSet::from([removal(change(
                 advance(ADD).unwrap(),
                 AM,
-                Evict(EVE.owner),
+                Evict(&[EVE.owner]),
                 22
             ))]),
             ..Ledger::default()
         }
     )
     .is_err());
-    assert_eq!(
-        plan(
-            &[path(&[])],
-            &Roster::from([AM, AP, BOB]),
-            &Ledger::default()
-        ),
-        Err(Hold::NoAdministrator)
-    );
+    let closed = Roster::from([AM, AP, BOB]);
+    let cleanup = plan(&[path(&[])], &closed, &Ledger::default()).unwrap();
+    assert!(!cleanup.has_admin);
+    assert_eq!(cleanup.prune, closed);
+    assert_eq!(cleanup.pending, closed);
 }
 
 #[test]
@@ -474,7 +552,8 @@ fn swift_probe_names_the_intended_destination() {
     let [am, ap, _, _] = examples(&v);
     let exchange = [37; 32];
     let probe = bytes(&v["probe"]);
-    assert_eq!(probe.len(), 219);
+    assert_eq!(probe.len(), 275);
+    let tip = &bytes(&v["sync"]["heads"])[2..58];
     assert_eq!(
         probe,
         [
@@ -484,13 +563,15 @@ fn swift_probe_names_the_intended_destination() {
             &ap.encode(),
             &exchange,
             &[1],
-            &[0; 8]
+            &56u32.to_be_bytes(),
+            &0u32.to_be_bytes(),
+            tip
         ]
         .concat()
     );
     assert_eq!(
         assemble(ctx.group, ap, exchange, 1, std::slice::from_ref(&probe)),
-        Some(Vec::new())
+        Some(tip.to_vec())
     );
     assert!(assemble(ctx.group, am, exchange, 1, &[probe]).is_none());
 }
@@ -514,7 +595,7 @@ fn assemble(
             || hdr[82..178] != destination.encode()
             || hdr[178..210] != exchange
             || hdr[210] != op
-            || !(1..=6).contains(&op)
+            || !matches!(op, 1..=4 | 6)
         {
             return None;
         }
@@ -522,9 +603,10 @@ fn assemble(
         let offset = u32::from_be_bytes(hdr[215..219].try_into().ok()?) as usize;
         if *total.get_or_insert(size) != size
             || size > 256 * 1024 * 1024
-            || (size == 0) != (op == 1)
+            || size == 0
+            || (op == 1 && (size != 56 || data.get(..8)? == [0; 8]))
             || !offset.is_multiple_of(PART)
-            || offset >= size.max(1)
+            || offset >= size
             || data.len() != (size - offset).min(PART)
             || slices.insert(offset, data).is_some_and(|prev| prev != data)
         {
@@ -532,7 +614,7 @@ fn assemble(
         }
     }
     let size = total?;
-    if slices.len() != size.div_ceil(PART).max(1) {
+    if slices.len() != size.div_ceil(PART) {
         return None;
     }
     Some(slices.into_values().collect::<Vec<_>>().concat())
@@ -543,6 +625,7 @@ fn reconnect_parts_must_cover_one_bounded_exchange() {
     let mut a = bytes(&fixtures()["probe"]);
     let group = a[34..82].try_into().unwrap();
     let exchange = [37; 32];
+    a.truncate(219);
     a[210] = 4;
     a[211..215].copy_from_slice(&((PART + 1) as u32).to_be_bytes());
     let mut b = a.clone();
@@ -593,7 +676,10 @@ fn replay_of_a_settled_expulsion_does_not_expel_an_approved_return() {
     ); // no consent
     assert!(plan(&[path(&restored)], &Roster::new(), &journal).is_err());
     assert!(decide(&[path(&restored), path(&removed)]).is_err());
-    let signed_before = [ADD, change(advance(ADD).unwrap(), AM, Evict(EVE.owner), 47)];
+    let signed_before = [
+        ADD,
+        change(advance(ADD).unwrap(), AM, Evict(&[EVE.owner]), 47),
+    ];
     let closed = decide(&[path(&signed_before)]).unwrap();
     assert!(!closed.remaining.contains(&EVE));
     journal.returns.insert((CAROL, advance(admit).unwrap()));
@@ -612,7 +698,7 @@ fn replay_of_a_settled_expulsion_does_not_expel_an_approved_return() {
     journal.settled.insert(proof, advance(race).unwrap());
     assert!(plan(&paths, &Roster::new(), &journal).is_err()); // discarded point
     journal.settled.insert(proof, at);
-    let other = change(BASE, BOB, Evict(CAROL.owner), 44);
+    let other = change(BASE, BOB, Evict(&[CAROL.owner]), 44);
     assert!(plan(&[path(&restored), path(&[other])], &Roster::new(), &journal).is_err());
 }
 
@@ -653,8 +739,8 @@ fn lagging_ancestor_cannot_change_membership_on_two_tips() {
 #[test]
 fn a_shared_admission_predates_the_losing_removal() {
     let at = advance(ADD).unwrap();
-    let a = [ADD, change(at, AM, Evict(CAROL.owner), 30)];
-    let b = [ADD, change(at, BOB, Evict(EVE.owner), 31)];
+    let a = [ADD, change(at, AM, Evict(&[CAROL.owner]), 30)];
+    let b = [ADD, change(at, BOB, Evict(&[EVE.owner]), 31)];
     assert!(decide(&[path(&a)]).is_ok() && decide(&[path(&b)]).is_ok());
     // A and B each have proof of Eve's first admission before the split.
     // Both parents are identical, with no concurrent re-admission.
@@ -664,8 +750,8 @@ fn a_shared_admission_predates_the_losing_removal() {
     assert_eq!(p, decide(&[path(&b), path(&a)]).unwrap());
     assert_eq!(p.pending, Roster::from([EVE]));
     assert!(!p.continuous.contains(&EVE));
-    let c = [ADD, change(at, AM, Evict(EVE.owner), 32)];
-    let d = [ADD, change(at, BOB, Evict(CAROL.owner), 33)];
+    let c = [ADD, change(at, AM, Evict(&[EVE.owner]), 32)];
+    let d = [ADD, change(at, BOB, Evict(&[CAROL.owner]), 33)];
     let reversed = decide(&[path(&c), path(&d)]).unwrap();
     assert!(reversed.pending.contains(&CAROL) && reversed.pending.contains(&C2ND));
 }
@@ -716,4 +802,133 @@ fn one_or_two_independent_admin_owners() {
         let permitted = offer.apply(&b, admins, &revoked).is_some();
         assert_eq!(separate, permitted);
     }
+}
+
+#[test]
+fn selected_completed_admission_is_not_a_losing_invitation() {
+    // B admits Eve, then deliberately expels her. A parallel history only refreshes.
+    // Both histories exclude Eve at their tips. The Add branch wins.
+    let expel = change(advance(ADD).unwrap(), BOB, Evict(&[EVE.owner]), 90);
+    let history = [ADD, expel];
+    let other = [change(BASE, AM, Refresh, 91)];
+    let single = decide(&[path(&history)]).unwrap();
+    assert!(single.invite_again.is_empty() && !single.remaining.contains(&EVE));
+    for branches in [
+        [path(&history), path(&other)],
+        [path(&other), path(&history)],
+    ] {
+        let plan = decide(&branches).unwrap();
+        assert_eq!(plan.preferred, path(&history).advertised);
+        assert_eq!(plan.settled, single.settled);
+        assert!(plan.outstanding.is_empty());
+        assert_eq!(plan.remaining, single.remaining);
+        assert!(!plan.invite_again.contains(&EVE));
+    }
+}
+
+#[test]
+fn admission_precedes_a_removal_only_on_a_discarded_path() {
+    // The losing history both admits and then expels Eve. Alice's winning
+    // removal of Carol never includes Eve. There is no concurrent return.
+    let right = [
+        ADD,
+        change(advance(ADD).unwrap(), BOB, Evict(&[EVE.owner]), 94),
+    ];
+    let left = [REMOVE];
+    let lhs = decide(&[path(&left)]).unwrap();
+    let rhs = decide(&[path(&right)]).unwrap();
+    assert!(lhs.pending.is_empty() && rhs.pending.is_empty());
+    assert!(!lhs.remaining.contains(&EVE) && !rhs.remaining.contains(&EVE));
+    for p in [[path(&left), path(&right)], [path(&right), path(&left)]] {
+        let plan = decide(&p).unwrap();
+        assert_eq!(plan.preferred, path(&left).advertised);
+        assert!(!plan.remaining.contains(&EVE));
+        assert!(!plan.continuous.contains(&EVE));
+        assert!(plan.invite_again.is_empty() && plan.pending.is_empty());
+        assert_eq!(plan.settled.len(), 2);
+        let journal = Ledger {
+            settled: plan.settled.clone(),
+            ..Ledger::default()
+        };
+        assert_eq!(plan, self::plan(&p, &Roster::new(), &journal).unwrap());
+    }
+}
+
+#[test]
+fn continuing_return_after_ordered_exclusion_needs_local_review() {
+    let again = change(advance(REMOVE).unwrap(), BOB, Add(CAROL), 98);
+    let proved = [REMOVE, again];
+    let mut l = Ledger::default();
+    l.returns.insert((CAROL, advance(again).unwrap()));
+    assert_eq!(
+        plan(&[path(&proved)], &Roster::new(), &l),
+        Err(Hold::ReviewReturn)
+    );
+    let first = decide(&[path(&[REMOVE])]).unwrap();
+    l.settled = first.settled;
+    let p = plan(&[path(&proved)], &Roster::new(), &l).unwrap();
+    assert!(p.remaining.contains(&CAROL));
+    assert!(!p.remaining.contains(&C2ND));
+}
+
+#[test]
+fn fresh_removal_and_concurrent_add_require_review() {
+    // Addition of a new sibling while the other side expels that person.
+    let concurrent = [change(BASE, BOB, Add(e(3, 61)), 104)];
+    for p in [
+        [path(&[REMOVE]), path(&concurrent)],
+        [path(&concurrent), path(&[REMOVE])],
+    ] {
+        assert_eq!(decide(&p), Err(Hold::ReviewReturn));
+    }
+}
+
+#[test]
+fn bounded_recovery_data_still_needs_a_separate_prune_route() {
+    let revoked = Roster::from([AM, AP, BOB]);
+    let p = plan(&[path(&[])], &revoked, &Ledger::default()).unwrap();
+    assert!(!p.has_admin);
+    assert_eq!(p.prune, revoked);
+    let mut r = initial();
+    let mut at = BASE;
+    for (label, e) in [AM, AP, BOB].into_iter().enumerate() {
+        let c = change(at, CAROL, Prune(e), 110 + label as u8);
+        r = c.apply(&r, &ADMINS, &revoked).unwrap();
+        at = advance(c).unwrap();
+    }
+    assert_eq!(r, Roster::from([CAROL, C2ND, DAN]));
+    assert!(change(at, CAROL, Add(EVE), 115)
+        .apply(&r, &ADMINS, &revoked)
+        .is_none());
+}
+
+#[test]
+fn overlapping_memberships_and_incomplete_side_evidence_stay_on_hold() {
+    let selected = [REMOVE];
+    let closed = [
+        ADD,
+        change(advance(ADD).unwrap(), BOB, Evict(&[EVE.owner]), 117),
+    ];
+    let other = [change(BASE, AP, Add(e(5, 62)), 118)];
+    let scenarios = [path(&selected), path(&closed), path(&other)];
+    let mut n = 0;
+    for i in 0..3 {
+        for j in 0..3 {
+            if i == j {
+                continue;
+            }
+            let order = [scenarios[i], scenarios[j], scenarios[3 - i - j]];
+            assert_eq!(decide(&order), Err(Hold::ReviewReturn));
+            n += 1;
+        }
+    }
+    assert_eq!(n, 6);
+    let l = Ledger {
+        pending: BTreeSet::from([removal(closed[1])]),
+        ..Ledger::default()
+    };
+    assert_eq!(
+        plan(&[path(&selected), path(&[ADD])], &Roster::new(), &l),
+        Err(Hold::ReviewReturn)
+    );
 }

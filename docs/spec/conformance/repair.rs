@@ -56,6 +56,8 @@ fn complete(
     let r = pending.as_ref()?;
     let c = result.transition;
     if !plan.split
+        || !plan.has_admin
+        || !plan.outstanding.is_empty()
         || !plan.pending.is_empty()
         || !plan.continuous.contains(&r.sponsor)
         || !plan.remaining.contains(&r.requester)
@@ -199,8 +201,9 @@ struct Acceptance {
     signer_authorized: bool,
     reviewed_by_both: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Route {
+    AfterClosure(Box<crate::transition::admission::ClosedReplacement>),
     Split {
         no_new_trust: bool,
     },
@@ -224,13 +227,25 @@ impl Acceptance {
         {
             return false;
         }
-        match self.proof {
-            Route::Split { no_new_trust } => no_new_trust || self.reviewed_by_both,
-            Route::BlockedPrefix { cannot_advance } => cannot_advance && self.reviewed_by_both,
+        match &self.proof {
+            Route::AfterClosure(done) => {
+                self.reviewed_by_both
+                    && r.target.group == r.source.group
+                    && done.permits_fresh(
+                        r.source.group,
+                        r.requester,
+                        r.sponsor,
+                        super::decisions::point(r.source),
+                        r.exchange,
+                        r.package,
+                    )
+            }
+            Route::Split { no_new_trust } => *no_new_trust || self.reviewed_by_both,
+            Route::BlockedPrefix { cannot_advance } => *cannot_advance && self.reviewed_by_both,
             Route::MissedWelcome {
                 original_reservation,
                 installed_add,
-            } => original_reservation && installed_add && self.reviewed_by_both,
+            } => *original_reservation && *installed_add && self.reviewed_by_both,
         }
     }
 }
@@ -496,4 +511,67 @@ fn a_blocked_prefix_needs_review_even_with_a_healthy_device() {
     }
     a.proof = Route::Split { no_new_trust: true };
     assert!(a.eligible(&initial()));
+}
+
+pub(super) fn example_offer() -> Offer {
+    let r = Reservation {
+        source: BASE,
+        target: BASE,
+        exchange: [4; 32],
+        requester: AP,
+        sponsor: AM,
+        package: [3; 48],
+    };
+    repair_offer(r, &initial(), &Roster::from([AP])).unwrap()
+}
+
+#[test]
+fn only_a_fresh_reviewed_replacement_can_follow_a_closed_one() {
+    let prev = advance(change(BASE, AM, Repair(AP), 131)).unwrap();
+    let r = Reservation {
+        source: prev,
+        target: prev,
+        requester: AP,
+        sponsor: AM,
+        exchange: [11; 32],
+        package: [12; 48],
+    };
+    let mut a = approved(r, &Roster::from([AP]));
+    a.proof = Route::AfterClosure(Box::new(crate::transition::admission::checked_closure(
+        prev.group,
+        AP,
+        AM,
+        super::decisions::point(prev),
+    )));
+    let proposals = [Inline::RemoveLeaf(AP), Inline::BoundPackage(AP, r.package)];
+    assert!(replacement(
+        &[a.clone()],
+        &initial(),
+        &initial(),
+        &proposals,
+        true
+    ));
+    for condition in 0..10 {
+        let mut invalid = a.clone();
+        match condition {
+            0 => invalid.r.exchange = [9; 32],
+            1 => invalid.r.package = [7; 48],
+            2 => invalid.r.source.transcript = [99; 48],
+            3 => invalid.r.sponsor = BOB,
+            4 => invalid.r.requester = e(1, 72),
+            5 => invalid.r.target.group = [9; 48],
+            6 => invalid.reviewed_by_both = false,
+            7 => invalid.signer_authorized = false,
+            8 => invalid.r.source.epoch += 1,
+            _ => invalid.r.source.group = [11; 48],
+        }
+        let mut eligible = initial();
+        eligible.insert(invalid.r.requester);
+        assert!(!invalid.eligible(&eligible));
+    }
+    for who in [AM, AP] {
+        let mut missing = initial();
+        missing.remove(&who);
+        assert!(!a.eligible(&missing));
+    }
 }

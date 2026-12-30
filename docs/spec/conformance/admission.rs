@@ -107,7 +107,8 @@ impl Handoff {
         self.phase = outcome.map_or(Phase::Closed, Phase::Installed);
         true
     }
-    fn release(&self, valid: bool, result: HashBytes) -> bool {
+    // Input to the release gate. Does not authorize handoff.
+    fn matches_install(&self, valid: bool, result: HashBytes) -> bool {
         valid && self.phase == Phase::Installed(result)
     }
 }
@@ -133,7 +134,7 @@ fn ordinary_and_repair_reservations_recheck_the_exact_same_facts() {
             deadline: 80,
         };
         let ok = |h: &Handoff, p: &Settings| h.matches(p, &binding, package, Some(79), true);
-        assert!(!h.release(ok(&h, &policy), release));
+        assert!(!h.matches_install(ok(&h, &policy), release));
         assert!(!h.matches(&policy, &binding, [8; 48], Some(79), true));
         assert!(!h.matches(&policy, &binding, package, Some(79), false));
         assert!(!h.matches(&policy, &binding[1..], package, Some(79), true));
@@ -144,18 +145,18 @@ fn ordinary_and_repair_reservations_recheck_the_exact_same_facts() {
         let mut after_restart = h.clone();
         assert!(!after_restart.cancel() && !after_restart.submit(true));
         assert!(after_restart.resolve(None));
-        assert!(!after_restart.release(true, release));
-        assert!(!h.release(true, release));
+        assert!(!after_restart.matches_install(true, release));
+        assert!(!h.matches_install(true, release));
         assert!(h.resolve(Some(release)));
-        assert!(h.release(ok(&h, &policy), release));
-        assert!(!h.release(ok(&h, &policy), [2; 48]));
+        assert!(h.matches_install(ok(&h, &policy), release));
+        assert!(!h.matches_install(ok(&h, &policy), [2; 48]));
         assert!(!h.matches(&policy, &binding, package, Some(80), true));
         assert!(!h.matches(&policy, &binding, package, Some(19), true));
         assert!(!h.matches(&policy, &binding, package, None, true));
         policy.entry(Dsa44).or_default().set_blocked(true);
-        assert!(!h.release(ok(&h, &policy), release));
+        assert!(!h.matches_install(ok(&h, &policy), release));
         policy.entry(Dsa44).or_default().set_blocked(false);
-        assert!(!h.release(ok(&h, &policy), release));
+        assert!(!h.matches_install(ok(&h, &policy), release));
     }
 }
 
@@ -223,7 +224,7 @@ struct Join {
     group: HashBytes,
     package: HashBytes,
     welcome: HashBytes,
-    result: HashBytes,
+    result: [u8; 56],
     revision: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,11 +234,11 @@ enum Journal {
     Spent(Join),
     Joined(Join),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Storage {
     Unused,
     Consumed,
-    Installed(Join),
+    Installed(Box<Join>),
     Unknown,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -252,7 +253,7 @@ enum Next {
 
 fn resume(
     journal: Journal,
-    actual: Storage,
+    actual: &Storage,
     wanted: Join,
     old_live: bool,
     permitted: bool,
@@ -268,8 +269,8 @@ fn resume(
         (Reserved(_), Unused) => CloseAndPrepare,
         (Prepared(_), Unused) => StageExact,
         (Prepared(_) | Spent(_), Consumed) => Reconcile,
-        (Prepared(_), Installed(confirmed)) if confirmed == wanted => CompleteOnce,
-        (Joined(_), Installed(confirmed)) if confirmed == wanted => AlreadyJoined,
+        (Prepared(_), Installed(confirmed)) if **confirmed == wanted => CompleteOnce,
+        (Joined(_), Installed(confirmed)) if **confirmed == wanted => AlreadyJoined,
         _ => Hold,
     }
 }
@@ -283,7 +284,7 @@ fn interruption_never_reuses_a_spent_package_or_reopens_an_old_participation() {
         group: [1; 48],
         package: [2; 48],
         welcome: [3; 48],
-        result: [4; 48],
+        result: [4; 56],
         revision: 6,
     };
     for (journal, store, next) in [
@@ -291,14 +292,14 @@ fn interruption_never_reuses_a_spent_package_or_reopens_an_old_participation() {
         (Prepared(op), Unused, StageExact),
         (Prepared(op), Consumed, Reconcile),
         (Spent(op), Consumed, Reconcile),
-        (Prepared(op), Installed(op), CompleteOnce),
-        (Joined(op), Installed(op), AlreadyJoined),
+        (Prepared(op), Installed(Box::new(op)), CompleteOnce),
+        (Joined(op), Installed(Box::new(op)), AlreadyJoined),
     ] {
-        assert_eq!(resume(journal, store, op, false, true), next);
-        assert_eq!(resume(journal, store, op, false, false), Hold);
-        assert_eq!(resume(journal, Unknown, op, false, true), Hold);
+        assert_eq!(resume(journal, &store, op, false, true), next);
+        assert_eq!(resume(journal, &store, op, false, false), Hold);
+        assert_eq!(resume(journal, &Unknown, op, false, true), Hold);
         if journal != Reserved(op) {
-            assert_eq!(resume(journal, store, op, true, true), Hold);
+            assert_eq!(resume(journal, &store, op, true, true), Hold);
         }
         for wrong in [
             Join {
@@ -314,17 +315,20 @@ fn interruption_never_reuses_a_spent_package_or_reopens_an_old_participation() {
                 ..op
             },
             Join {
-                result: [6; 48],
+                result: [6; 56],
                 ..op
             },
             Join { revision: 7, ..op },
         ] {
-            assert_eq!(resume(journal, store, wrong, false, true), Hold);
-            assert_eq!(resume(journal, Installed(wrong), op, false, true), Hold);
+            assert_eq!(resume(journal, &store, wrong, false, true), Hold);
+            assert_eq!(
+                resume(journal, &Installed(Box::new(wrong)), op, false, true),
+                Hold
+            );
         }
     }
     for journal in [Spent(op), Joined(op)] {
-        assert_eq!(resume(journal, Unused, op, false, true), Hold);
+        assert_eq!(resume(journal, &Unused, op, false, true), Hold);
     }
 }
 
@@ -414,4 +418,136 @@ fn private_catch_up_needs_every_original_audience_and_a_current_route() {
     .is_none());
     assert_eq!(allowed, -1);
     assert!(!read(&vec![step(1); 1025], device));
+}
+
+// A sealed decision, produced only from a checked journal. The sponsor
+// attests to its own exact installation on the independent handoff. Public
+// evidence by itself cannot establish a remote provider's state.
+#[derive(Clone, Copy)]
+pub(crate) struct ClosedReplacement {
+    group: HashBytes,
+    requester: Endpoint,
+    sponsor: Endpoint,
+    exchange: [u8; 32],
+    spent: HashBytes,
+    result: [u8; 56],
+}
+
+impl ClosedReplacement {
+    pub(crate) fn permits_fresh(
+        &self,
+        group: HashBytes,
+        requester: Endpoint,
+        sponsor: Endpoint,
+        source: [u8; 56],
+        exchange: [u8; 32],
+        package: HashBytes,
+    ) -> bool {
+        self.group == group
+            && self.requester == requester
+            && self.sponsor == sponsor
+            && self.result == source
+            && self.exchange != exchange
+            && self.spent != package
+    }
+}
+
+struct Interruption {
+    operation: Join,
+    requester: Endpoint,
+    sponsor: Endpoint,
+    exchange: [u8; 32],
+    journal: Journal,
+    store: Storage,
+    old_closed: bool,
+    exclusive: bool,
+    // Only set on a personally verified channel with an eligible sponsor
+    // after comparing the exact result, audience, package and both grants.
+    confirmed: Option<Join>,
+}
+
+impl Interruption {
+    fn reconcile(&self) -> Option<ClosedReplacement> {
+        let op = self.operation;
+        if self.requester == self.sponsor
+            || !self.exclusive
+            || !self.old_closed
+            || self.confirmed != Some(op)
+            || self.journal != Journal::Spent(op)
+            || resume(self.journal, &self.store, op, false, true) != Next::Reconcile
+        {
+            return None;
+        }
+        Some(ClosedReplacement {
+            group: op.group,
+            requester: self.requester,
+            sponsor: self.sponsor,
+            exchange: self.exchange,
+            spent: op.package,
+            result: op.result,
+        })
+    }
+}
+
+// Synthetic protected records shared with the replacement policy tests.
+fn interrupted(
+    group: HashBytes,
+    requester: Endpoint,
+    sponsor: Endpoint,
+    result: [u8; 56],
+) -> Interruption {
+    let operation = Join {
+        group,
+        package: [7; 48],
+        welcome: [8; 48],
+        result,
+        revision: 10,
+    };
+    Interruption {
+        operation,
+        requester,
+        sponsor,
+        exchange: [9; 32],
+        journal: Journal::Spent(operation),
+        store: Storage::Consumed,
+        old_closed: true,
+        exclusive: true,
+        confirmed: Some(operation),
+    }
+}
+pub(crate) fn checked_closure(
+    group: HashBytes,
+    requester: Endpoint,
+    sponsor: Endpoint,
+    result: [u8; 56],
+) -> ClosedReplacement {
+    interrupted(group, requester, sponsor, result)
+        .reconcile()
+        .unwrap()
+}
+
+#[test]
+fn continuation_needs_positive_local_and_independent_installation_records() {
+    let [a, _, b, _] = crate::chat::examples(&fixtures());
+    for condition in 0..10 {
+        let mut i = interrupted([1; 48], b, a, [2; 56]);
+        match condition {
+            0 => i.store = Storage::Unknown,
+            1 => i.store = Storage::Unused,
+            2 => i.store = Storage::Installed(Box::new(i.operation)),
+            3 => i.journal = Journal::Joined(i.operation),
+            4 => i.old_closed = false,
+            5 => i.exclusive = false,
+            6 => i.confirmed = None,
+            7 => i.confirmed.as_mut().unwrap().package = [25; 48],
+            8 => i.confirmed.as_mut().unwrap().result = [26; 56],
+            _ => {
+                i.journal = Journal::Spent(Join {
+                    revision: 9,
+                    ..i.operation
+                })
+            }
+        }
+        assert!(i.reconcile().is_none());
+    }
 }

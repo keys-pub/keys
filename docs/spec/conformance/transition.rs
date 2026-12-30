@@ -4,20 +4,20 @@ use super::*;
 use history::{replay, Checkpoint, CREATED_END, ENDS};
 
 #[path = "admission.rs"]
-mod admission;
+pub(crate) mod admission;
 
 // A stand-in for an independently verified, installed successor.
 const TEST_PROFILE: u8 = 0xfe;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Policy {
+pub(crate) struct Policy {
     revision: u64,
     blocked: bool,
 }
 
 impl Policy {
     // Only an authenticated local user action reaches this method.
-    fn set_blocked(&mut self, blocked: bool) {
+    pub(crate) fn set_blocked(&mut self, blocked: bool) {
         if self.blocked == blocked {
             return;
         }
@@ -228,7 +228,7 @@ fn an_older_format_cannot_replace_an_upgraded_contact() {
 // Dependency sets for current operations. A selector is a (family, version)
 // pair. A future chat and Archive reader are stand-ins for reviewed successors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Unit {
+pub(crate) enum Unit {
     Identity(u8),
     Document(u8),
     Archive(u8),
@@ -254,8 +254,8 @@ fn dependencies(kind: Unit) -> Option<Vec<Unit>> {
     Some(result)
 }
 
-type Settings = std::collections::BTreeMap<Unit, Policy>;
-fn prepare(local: &Settings, operations: &[Unit]) -> Option<Settings> {
+pub(crate) type Settings = std::collections::BTreeMap<Unit, Policy>;
+pub(crate) fn prepare(local: &Settings, operations: &[Unit]) -> Option<Settings> {
     let mut ticket = Settings::new();
     if operations.is_empty() {
         return None;
@@ -271,7 +271,7 @@ fn prepare(local: &Settings, operations: &[Unit]) -> Option<Settings> {
     }
     Some(ticket)
 }
-fn permits(local: &Settings, prepared: &Settings) -> bool {
+pub(crate) fn permits(local: &Settings, prepared: &Settings) -> bool {
     !prepared.is_empty()
         && prepared
             .iter()

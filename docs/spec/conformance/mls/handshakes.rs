@@ -52,6 +52,9 @@ fn config(cs: Cs, kind: u8) -> MlsGroupCreateConfig {
         .ciphersuite(cs)
         .use_ratchet_tree_extension(true)
         .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
+        // The provider counts the just-consumed generation in its window.
+        // Per-epoch aggregate caps and deadlines need application storage.
+        .sender_ratchet_configuration(SenderRatchetConfiguration::new(129, 128))
         .capabilities(caps(cs))
         .with_group_context_extensions(exts)
         .build()
@@ -246,6 +249,27 @@ fn replacement_offer(
         &encode_set(targets),
     ])
 }
+// A second conversation requires a distinct leaf even with the same grant.
+fn another_leaf(who: &Enrollee) -> (SignatureKeyPair, CredentialWithKey) {
+    let p = &who.provider;
+    let keys = SignatureKeyPair::generate(p.crypto(), C2.signature_algorithm()).unwrap();
+    assert_ne!(keys.public(), who.leaf.public());
+    keys.store(p.storage()).unwrap();
+    let k = hash(&cat(&[&d("signer"), &[2], &who.device_public]));
+    let prefix = cat(&[&k, &[2, 2], &who.e, &hash(keys.public())]);
+    let msg = cat(&[&d("mls-leaf"), &prefix]);
+    let alg = SignatureScheme::MLDSA65;
+    let sig = p.crypto().sign(alg, &msg, &who.device_secret).unwrap();
+    p.crypto()
+        .verify_signature(alg, &msg, &who.device_public, &sig)
+        .unwrap();
+    let cred = CredentialWithKey {
+        credential: BasicCredential::new(cat(&[&prefix, &sig])).into(),
+        signature_key: keys.public().into(),
+    };
+    (keys, cred)
+}
+
 fn replacement_package(
     ag: &MlsGroup,
     b: &Enrollee,
@@ -255,31 +279,12 @@ fn replacement_package(
     use openmls_traits::random::OpenMlsRand;
     let q = &b.provider;
     let cs = ag.ciphersuite();
-    let secret = &b.device_secret;
-    let key = &b.device_public;
     let bi = ag
         .members()
         .find(|m| m.credential.serialized_content()[50..146] == b.e)
         .unwrap()
         .index;
-    let r = SignatureKeyPair::generate(q.crypto(), cs.signature_algorithm()).unwrap();
-    assert_ne!(r.public(), b.leaf.public());
-    r.store(q.storage()).unwrap();
-    let k = hash(&cat(&[&d("signer"), &[2], key]));
-    let prefix = cat(&[&k, &[2, 2], &b.e, &hash(r.public())]);
-    let msg = cat(&[&d("mls-leaf"), &prefix]);
-    let s = q
-        .crypto()
-        .sign(SignatureScheme::MLDSA65, &msg, secret)
-        .unwrap();
-    q.crypto()
-        .verify_signature(SignatureScheme::MLDSA65, &msg, key, &s)
-        .unwrap();
-    let cred = CredentialWithKey {
-        credential: BasicCredential::new(cat(&[&prefix, &s])).into(),
-        signature_key: r.public().into(),
-    };
-
+    let (r, cred) = another_leaf(b);
     let nonce = q.rand().random_vec(32).unwrap();
     let rep = binding(&replacement_offer(ag, policy, &b.e, &nonce, targets));
     if targets.len() > 1 {
@@ -693,12 +698,13 @@ fn branch(cs: Cs) {
     let (first, removed_a) = from_a.finish(&ag, &dg, admins, None);
     let (second, removed_b) = from_b.finish(&bg, &cg, admins, Some(point(&ag).try_into().unwrap()));
     assert!(first < second);
-    assert_eq!((removed_a, removed_b), (ci, di));
+    assert_eq!(removed_a, [ci]);
+    assert_eq!(removed_b, [di]);
     let (ad, _) = stage(
         &mut ag,
         p,
         &a.leaf.signer(p.crypto()),
-        Change::Evict(&[removed_b]),
+        Change::Evict(&removed_b),
     );
     ag.merge_pending_commit(p).unwrap();
     step(&dave.provider, &mut dg, &ad);

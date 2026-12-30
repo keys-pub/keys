@@ -1,9 +1,9 @@
-//! RFC 9420 §§6.1 and 8.2. Scope the test adapter to one known outgoing
-//! single-Remove Commit. The private message still goes through normal MLS
+//! RFC 9420 §§6.1 and 8.2. Scope the test adapter to an outgoing Evict
+//! with one or more inline Removes. The private message still goes through normal MLS
 //! processing on a second device. No application callback or secret export.
 use super::*;
 #[path = "../sync.rs"]
-mod wire;
+pub(super) mod wire;
 use openmls_traits::signatures::{Signer, SignerError};
 use std::cell::RefCell;
 
@@ -122,7 +122,7 @@ impl<S> Capture<'_, S> {
         peer: &MlsGroup,
         admins: [&[u8]; 2],
         sync_tip: Option<wire::Point>,
-    ) -> (Vec<u8>, LeafNodeIndex) {
+    ) -> (Vec<u8>, Vec<LeafNodeIndex>) {
         let (body, signature) = self.pending.into_inner().unwrap();
         assert_eq!(signature.len(), 2420);
         let authenticated_input = cat(&[&body, &vector(&signature)]);
@@ -172,19 +172,32 @@ impl<S> Capture<'_, S> {
             .strip_prefix(self.parent.header(self.author).as_slice())
             .unwrap();
         let proposals = VLBytes::tls_deserialize(&mut rest).unwrap();
-        let index = proposals.as_slice().strip_prefix(&[1, 0, 3]).unwrap();
-        let target = u32::from_be_bytes(index.try_into().unwrap());
-        assert_eq!(rest.first(), Some(&1)); // UpdatePath, validated by both live MLS devices
-        let removed = self.parent.member(target);
-        assert_ne!(
-            endpoint[..48],
-            removed.credential.serialized_content()[50..98]
-        );
+        // Each inline Remove has ProposalOrRef type 1, proposal type 3
+        // and the original u32 leaf index. Preserve authenticated order.
+        assert_eq!(rest.first(), Some(&1)); // fresh path checked by both devices
+        let mut indices = Vec::new();
+        let mut owners = std::collections::BTreeSet::new();
+        for entry in proposals.as_slice().chunks(7) {
+            let idx =
+                u32::from_be_bytes(entry.strip_prefix(&[1, 0, 3]).unwrap().try_into().unwrap());
+            let removed = self.parent.member(idx);
+            let owner = &removed.credential.serialized_content()[50..98];
+            assert_ne!(&endpoint[..48], owner);
+            owners.insert(owner);
+            indices.push(removed.index);
+        }
+        assert!(!indices.is_empty() && indices.is_sorted_by(|a, b| a.u32() < b.u32()));
+        for m in &self.parent.members {
+            assert_eq!(
+                indices.contains(&m.index),
+                owners.contains(&m.credential.serialized_content()[50..98])
+            );
+        }
         let mut expected: Vec<_> = self
             .parent
             .members
             .iter()
-            .filter(|m| m.index.u32() != target)
+            .filter(|m| !indices.contains(&m.index))
             .map(|m| m.credential.serialized_content())
             .collect();
         expected.sort();
@@ -196,7 +209,7 @@ impl<S> Capture<'_, S> {
             got.sort();
             assert_eq!(got, expected);
         }
-        (endpoint, removed.index)
+        (endpoint, indices)
     }
 }
 
@@ -215,14 +228,9 @@ fn carry_side(
     let reference = wire::reference(gid, &parent.point, actor, action).unwrap();
     let raw = VLBytes::tls_deserialize_exact(tag).unwrap();
     assert_eq!(raw.as_slice().len(), 48);
-    let heads = cat(&[
-        &2u16.to_be_bytes(),
-        &parent.point,
-        &tip,
-        &1u16.to_be_bytes(),
-        &reference,
-        raw.as_slice(),
-    ]);
+    let hints = wire::Inventory::from([(reference, raw.as_slice().try_into().unwrap())]);
+    let heads = wire::advertise(&tip, &[parent.point, tip], &hints).unwrap();
+    assert_eq!(heads.len(), 156);
     let (points, inventory) = wire::heads(&heads).unwrap();
     let query = wire::fetch(tip, &points, &inventory, &wire::Inventory::new()).unwrap();
     let (steps, mut missing) = wire::requested(&query, &points, &inventory).unwrap();
