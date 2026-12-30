@@ -122,6 +122,12 @@ Each ciphertext ends with its tag. Never reuse C to modify or resume encryption.
 
 For `n = len(T)`, set `q = max(1, ceil(n / 1048576))`. The exact encrypted payload length is `n + 16*q`. Check arithmetic and EOF. For attachments n is L. For signed Archive n includes the additional 5,512 bytes.
 
+### One reader, two release decisions
+
+Use one bounded chunk reader for both purposes. Pass it the independently validated length, binding and content key. Keep output in private staging, inaccessible to previews, indexing and other applications. Check the final flag, exact length and EOF before a single [release check](transitions.md#one-release-check). Commit only to the approved destination. On failure, cancellation, lock or expiry discard staged plaintext and temporary keys. A successful chunk alone never authorizes partial release.
+
+For an attachment require the authenticated descriptor, full blob digest, current authorization and unexpired local key retention through the final check. For Archive require exactly one valid recipient slot, the exact header binding and any required signature and historical-authority result. A file opened later uses the user's explicit local reading policy. Neither path can fall through to the other parser.
+
 ## Opening an archive
 
 Opening is read-only and repeatable under a trusted profile. Time offline does not affect opening. For a blocked profile use only the [reviewed recovery path](transitions.md#existing-files-and-signatures). After rotation, allow an explicitly retained historical archive private key for decryption only. A new key cannot restore an old file. Losing the last matching key loses access. A signed file includes the verification key. Attributing it to a known identity still requires [authenticated history](#signed-content), which can be checked locally.

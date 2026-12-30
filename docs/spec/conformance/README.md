@@ -24,6 +24,8 @@ swift fixtures.swift > "$tmp/vectors.json" &&
 
 Signatures, encapsulations, attachment keys and ciphertexts vary. IDs, event **prefixes**, grant references, commitments and group IDs are stable for these inputs. The JSON transport uses padded standard Base64 except the literal UTF-8 `message`. The protocol uses [canonical binary and specific text encodings](../history.md#binary-conventions). Do not hash parsed JSON.
 
+The [writer tests](writer.rs) exercise both ML-DSA parameter sets with an instrumented source of OS randomness, require a new 32-byte request per signature and inject failure. They model a protected current record before and after an owner withdrawal. The model assumes exclusive custody and durable compare-and-set. It cannot establish those properties for a real device. Test-only seed and signing helpers elsewhere create fixtures. They are outside the [provider qualification procedure](../history.md#signing-provider-contract).
+
 ## Start with one signature
 
 Use the first **5,418 decoded bytes** of `contact`. Read the 48-byte identity, I2 and 1,952-byte raw owner key. The u16 length at offset 2,001 is 3,415. Verify the next 106 bytes under the history domain with the final 3,309 signature bytes. Only then inspect sequence 1, predecessor equal to I and empty Create. The Create head authorizes direct signing.
@@ -58,16 +60,31 @@ Each test seed is 32 repetitions of the stated **decimal** byte. Each row shows 
 
 [Device tests](devices.rs) check altered proofs, stale challenges, purpose separation, sibling survival, capacity, custodian closure, retired keys and independent durable file access. The [introduction packet](introductions.rs) includes the issuer through sequence 6 and subject through sequence 2. Verify its exact 150-byte opening before parsing. Check a wrong scope, subject substitution, second-hop trust, stale evidence and role confusion.
 
-A separate `claims` contact uses seed 40. Three synthetic openings use salts 45–47 for a GitHub Gist, GitLab user snippet and HTTPS host. Grant 43 adds a device. Withdraw the Gist commitment, publish another with salt 48 and retire. [Offline adapter checks](claims.rs) include a numeric user ID above 2⁵³, account substitution, a changed host, missing metadata, truncation, replay and malformed input. These are synthetic observations only. No post was sent.
+A separate `claims` contact uses seed 40. Three synthetic openings use salts 45–47 for a GitHub Gist, GitLab user snippet and HTTPS host. Grant 43 adds a device. Withdraw the Gist commitment, publish another with salt 48 and retire. [Offline adapter checks](claims.rs) include a numeric user ID above 2⁵³, account substitution, a changed host, missing metadata, truncation, replay and malformed input. Claims and introductions share one typed issue and withdrawal record. A separate test creates a real 216-entry signed history, reassembles two named files, checks the proof offline and imports a later withdrawal. It tests duplicate filenames, unordered object entries, swapped content, missing pieces, changed sizes, the eight-file bound and truncation. API responses are synthetic. No post was sent.
 
 ## Conversations
 
 Bob has owner 14, device 17 and device-bound Archive recipient 18. Carol has owner 30 and chat-only tablet 31. Use Alice's authenticated history at the relevant steps of the [walkthrough](../groups.md#from-one-key-to-a-group). Conversations and contact histories have independent counters. The examples cover different possible actions and need not all occur on one timeline.
 
 - `credentials` uses leaf seeds 64–67 for the Mac, Bob, the phone and Carol in the expanding conversation. Seeds 68–70 are independent phone, Bob and Carol leaves for a separate group. Each identity field is 3,503 bytes. It includes a device signature over the exact I, G and leaf-key hash.
-- `invitations` contains the direct start, phone admission, Carol expansion and both invitations for the separate group. Policy randomness is byte 22 or 24 repeated 32 times. Intent nonces use 91–95. Each binding is 82 bytes. Verify role, parent and the complete sorted roster. [Chat checks](chat.rs) also reject expanding a direct chat using two endpoints of one owner.
-- `text` contains a 47-byte C2 payload. `probe` targets the phone and `repair` binds Bob as requester and Alice's phone as sponsor, with exchange ID 37. The 48-byte transcript stand-in at epoch n repeats byte 80+n. `repair` is 329 bytes. No test value is a real MLS transcript.
-- [Ordering](ordering.rs) exercises competing changes, eligible administrators, Prune versus Evict, same-device conflicts and sibling races. [Reconnection](reconnect.rs) checks path choice in all six orders of three competing paths, missing evidence, carrying closures from losing branches and a fresh join that can have a lower numeric epoch. Audited provider authentication and durable state transitions are assumed inputs.
+- `invitations` contains the direct start, phone admission, Carol expansion and both invitations for the separate group. Policy randomness is byte 22 or 24 repeated 32 times. Intent nonces use 91–95. The result kind follows the 56-byte base. It distinguishes a group reduced to its founders from their direct chat. The direct offer is 707 bytes and the phone admission is 803. Each binding is 82 bytes. Verify role, parent, kind and the complete sorted roster. [Chat checks](chat.rs) also reject expanding a direct chat using two endpoints of one owner.
+- `text` contains a 47-byte C2 payload. `probe` targets the phone and `repair` binds Bob as requester and Alice's phone as sponsor, with exchange ID 37. The 48-byte transcript stand-in at epoch n repeats byte 80+n. `repair` is 329 bytes. The stored JSON examples use synthetic transcript hashes.
+- [Ordering](ordering.rs) exercises competing changes, eligible administrators, Prune versus Evict, same-device conflicts and sibling races. [Reconnection](reconnect.rs) checks path choice in all six orders of three competing paths, missing evidence, carrying closures from losing branches and a fresh join that can have a lower numeric epoch. The planner also checks the original signed decision identifiers, settlement points, interrupted continuity, deliberate readmission and replay. [Admission checks](admission.rs) cover full-tree deadlines, crash and retry decisions and byte budgets for the shared outbox. These models take provider authentication and durable state transitions as inputs.
+
+### Private MLS handshakes
+
+A separate [Rust test crate](mls/handshakes.rs) uses OpenMLS 0.10.0 and its libcrux provider 0.5.0. It generates throwaway keys for the experimental suite `0x0020` with ML-DSA-44 leaves and ML-DSA-65 device attestations. Use the release build to exercise the large group. Run the real-time case separately on an uninterrupted clock.
+
+```sh
+cargo test --release --locked --manifest-path docs/spec/conformance/mls/Cargo.toml
+cargo test --release --locked --manifest-path docs/spec/conformance/mls/Cargo.toml expired_leaves -- --ignored --nocapture
+```
+
+1. **Four devices.** Start with A and B as administrators. At one parent A removes C and B removes D. The [scoped test signer](mls/evidence.rs) delegates signing to the provider, retains only these outgoing Commit fields and checks both MLS signatures with public parent keys. Recalculate the confirmed hashes and compare with an independent local installation by D and C respectively, including each tag and roster. Apply the second removal to A's preferred path. Replace B under its same grant, end B's old state, join with new keys and exchange application messages both ways in the original group.
+2. **256 devices.** One founding batch. Retain one common encrypted vector and deliver 255 single-slot Welcomes. Require every device to agree on the epoch authenticator and receive a message. One run produced 2,519,301 bytes of distinct Welcome data and 558,415,065 bytes of Welcome traffic. Measure again with any provider or encoding change.
+3. **Expiry.** Allow a short-lived leaf to expire on the real clock. The control deliberately omits preflight. Existing members accept the Add while the new member rejects the tree. After the incumbent's Refresh, use the reviewed replacement transition for the stranded endpoint and check all three devices. Separate runs refresh before expiry or after expiry but before the Add. Both succeed.
+
+The tests use in-memory state and supply the application approvals. A second live device checks each signed removal against its own installed result. This covers a narrow case of the [adapter contract](../reconnect.md#what-the-mls-adapter-must-supply). General receipt-side export, detached verification of arbitrary off-branch trees, proposal references, real handoff transport and persistent crash recovery remain release gates.
 
 ## Files and migration
 
@@ -77,4 +94,4 @@ The [file checks](vectors.rs) decrypt signed `archive` for recipients 18, 5 and 
 
 ## What remains unverified
 
-The [release requirements](../README.md#before-release) still apply. No runnable client, network protocol service, production parsing library or full MLS message is included here. The tests do not show interoperability of two MLS stacks, public transcript validation, KEM input safety on all providers, consent, real adapter behavior, secure deletion, isolated hardware custody or restored journal freshness. Exercise every gate against the implementation. A fixture passing alone cannot settle a security decision.
+The [release requirements](../README.md#before-release) still apply. These checks include real MLS handshakes. The repository supplies no Protocol 2 client, network service or production parsing library. The tests do not show interoperability of two MLS stacks, general detached transcript validation, KEM input safety on all providers, consent, real adapter behavior, secure deletion, isolated hardware custody or restored journal freshness. Exercise every gate against the implementation. A fixture passing alone cannot settle a security decision.

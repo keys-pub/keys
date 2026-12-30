@@ -22,6 +22,7 @@ mod history;
 mod introductions;
 mod ordering;
 mod transition;
+mod writer;
 
 type Public = VerifyingKey<MlDsa65>;
 const HASH_LEN: usize = 48;

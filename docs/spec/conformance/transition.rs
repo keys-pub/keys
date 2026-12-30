@@ -3,6 +3,9 @@
 use super::*;
 use history::{replay, Checkpoint, CREATED_END, ENDS};
 
+#[path = "admission.rs"]
+mod admission;
+
 // A stand-in for an independently verified, installed successor.
 const TEST_PROFILE: u8 = 0xfe;
 

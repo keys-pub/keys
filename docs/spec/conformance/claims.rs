@@ -1,5 +1,7 @@
 //! Offline examples only. HTTP observations below are synthetic, with no network I/O.
-use super::history::{append, compare, replay, Change, History, CREATED_END, MAX_BUNDLE};
+use super::history::{
+    append, compare, replay, Change, History, Proof, ProofStatus, CREATED_END, MAX_BUNDLE,
+};
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
 use serde_json::json;
@@ -8,7 +10,9 @@ const MIN_FULL: usize = text_size(CREATED_END);
 const MAX_FULL: usize = text_size(MAX_BUNDLE);
 const MAX_OPENING: usize = 287;
 const MAX_POST: usize = 7 * 1024 * 1024;
-const MAX_GIST: usize = 1_000_000;
+const MAX_GIST_FILE: usize = 1_000_000;
+const PART: usize = MAX_GIST_FILE - 2; // allow an editor to append CRLF
+const MAX_PARTS: usize = MAX_POST.div_ceil(PART);
 const MARKER: &str = "keys.pub/2/claim ";
 
 const fn text_size(bundle: usize) -> usize {
@@ -169,7 +173,7 @@ fn parse_opening(data: &[u8]) -> Option<Site> {
 }
 
 fn commitment(owner: &HashBytes, opening: &[u8]) -> HashBytes {
-    hash(&input("claim", &[&owner[..], &[I2], opening].concat()))
+    Proof::Claim.commitment(owner, opening)
 }
 
 fn post(contact: &[u8], opening: &[u8]) -> String {
@@ -198,9 +202,7 @@ fn with_claim<T>(
             return None;
         }
         let c = commitment(&h.pin.id, &raw);
-        if !h.active.contains(&c) && !h.revoked.contains(&c) {
-            return None;
-        }
+        h.proofs.status(Proof::Claim, &c)?;
         decode(h, c, &raw)
     })
 }
@@ -221,9 +223,6 @@ fn check(
 ) -> Option<(Status, Option<bool>)> {
     with_claim(text, |incoming, c, raw| {
         let site = parse_opening(raw)?;
-        if matches!(site, Site::GitHub(..)) && text.len() > MAX_GIST {
-            return None;
-        }
         let latest = match saved {
             None => incoming,
             Some(known) => match compare(known, incoming) {
@@ -236,33 +235,78 @@ fn check(
         if latest.retired {
             return Some((Status::Retired, None));
         }
-        if latest.revoked.contains(&c) {
-            return Some((Status::Revoked, None));
-        }
-        latest
-            .active
-            .contains(&c)
-            .then(|| (Status::Active, observed.map(|s| *s == site)))
+        Some(match latest.proofs.status(Proof::Claim, &c)? {
+            ProofStatus::Withdrawn => (Status::Revoked, None),
+            ProofStatus::Active => (Status::Active, observed.map(|s| *s == site)),
+        })
     })
 }
 
 // Model the checked fields of already bounded, unambiguous API responses.
-fn gist<'a>(requested: &str, data: &'a Value) -> Option<(&'a str, Site)> {
-    let file = &data["files"]["keys-pub.txt"];
+fn filename(i: usize, count: usize) -> String {
+    if count == 1 {
+        "keys-pub.txt".into()
+    } else {
+        format!("keys-pub-{i:02}-of-{count:02}.txt")
+    }
+}
+
+// One complete response. The JSON reader rejects duplicate keys before this step.
+fn gist(requested: &str, data: &Value) -> Option<(String, Site)> {
+    let files = data["files"].as_object()?;
+    let line = assemble_gist(files.iter())?;
     let owner = &data["owner"];
-    let content = file["content"].as_str()?;
     let uid = owner["id"].as_u64()?;
     let login = owner["login"].as_str()?.to_ascii_lowercase();
-    (data["id"] == requested
-        && data["public"] == true
-        && owner["type"] == "User"
-        && data.get("truncated").is_none_or(|v| *v == false)
-        && data["files"].as_object()?.len() == 1
-        && file["filename"] == "keys-pub.txt"
-        && file["truncated"] == false
-        && content.len() <= MAX_GIST
-        && file["size"].as_u64()? == content.len() as u64)
-        .then(|| (content, Site::GitHub(uid, login, requested.into())))
+    if data["id"] != requested
+        || data["public"] != true
+        || owner["type"] != "User"
+        || data.get("truncated").is_some_and(|v| *v != false)
+    {
+        return None;
+    }
+    Some((line, Site::GitHub(uid, login, requested.into())))
+}
+
+// Take entries before a JSON map could silently replace a duplicate name.
+fn assemble_gist<'a>(parts: impl IntoIterator<Item = (&'a String, &'a Value)>) -> Option<String> {
+    let mut files = std::collections::BTreeMap::new();
+    for (key, file) in parts {
+        if files.len() == MAX_PARTS || files.insert(key.as_str(), file).is_some() {
+            return None;
+        }
+    }
+    let count = files.len();
+    if count == 0 {
+        return None;
+    }
+    let mut line = String::new();
+    for i in 1..=count {
+        let name = filename(i, count);
+        let file = files.get(name.as_str())?;
+        let content = file["content"].as_str()?;
+        if file["filename"] != name
+            || file["truncated"] != false
+            || content.len() > MAX_GIST_FILE
+            || file["size"].as_u64()? != content.len() as u64
+        {
+            return None;
+        }
+        let part = content
+            .strip_suffix("\r\n")
+            .or_else(|| content.strip_suffix('\n'))
+            .unwrap_or(content);
+        if !(1..=PART).contains(&part.len())
+            || (i < count && part.len() != PART)
+            || !part.is_ascii()
+            || part.contains(['\r', '\n'])
+            || line.len().checked_add(part.len())? > MAX_POST
+        {
+            return None;
+        }
+        line.push_str(part);
+    }
+    Some(line)
 }
 
 fn snippet(id: u64, before: &Value, after: &Value) -> Option<Site> {
@@ -338,9 +382,9 @@ fn github_matches_the_specific_account_and_post() {
         "files":{"keys-pub.txt":{"filename":"keys-pub.txt","content":text,"size":text.len(),"truncated":false}}
     });
     let (body, site) = gist(GIST, &data).unwrap();
-    assert_eq!(check(body, None, None), Some((Status::Active, None)));
+    assert_eq!(check(&body, None, None), Some((Status::Active, None)));
     assert_eq!(
-        check(body, None, Some(&site)),
+        check(&body, None, Some(&site)),
         Some((Status::Active, Some(true)))
     );
     assert!(gist("ff", &data).is_none());
@@ -365,7 +409,7 @@ fn github_matches_the_specific_account_and_post() {
         *changed.pointer_mut(path).unwrap() = bad;
         let (body, other) = gist(changed["id"].as_str().unwrap(), &changed).unwrap();
         assert_eq!(
-            check(body, None, Some(&other)),
+            check(&body, None, Some(&other)),
             Some((Status::Active, Some(false)))
         );
     }
@@ -578,4 +622,109 @@ fn exact_canonical_subjects_only() {
     ] {
         assert!(!host(bad));
     }
+}
+
+// Simulate an editor adding a final newline to each file. No extra requests.
+fn published(line: &str) -> Value {
+    let count = line.len().div_ceil(PART);
+    let mut files = json!({});
+    let chunks: Vec<_> = line.as_bytes().chunks(PART).collect();
+    for (i, bytes) in chunks.into_iter().enumerate().rev() {
+        let name = filename(i + 1, count);
+        let content = format!("{}\r\n", std::str::from_utf8(bytes).unwrap());
+        files[&name] =
+            json!({"filename":name,"truncated":false,"size":content.len(),"content":content});
+    }
+    json!({"id":GIST,"public":true,"owner":{"id":USER,"type":"User","login":"alice"},"files":files})
+}
+
+#[test]
+fn one_gist_covers_the_largest_possible_claim_in_eight_files() {
+    assert_eq!(text_size(CREATED_END + 214 * 3465), 995929);
+    assert_eq!(text_size(CREATED_END + 215 * 3465), 1000549);
+    let upper = MARKER.len() + MAX_FULL + 1 + (4 * MAX_OPENING).div_ceil(3);
+    assert!(upper + 2 <= MAX_POST);
+    assert_eq!(upper.div_ceil(PART), 8);
+    for len in [PART - 1, PART, PART + 1, PART * 2, upper] {
+        let line = "A".repeat(len);
+        let data = published(&line);
+        assert_eq!(data["files"].as_object().unwrap().len(), len.div_ceil(PART));
+        assert_eq!(gist(GIST, &data).unwrap().0, line);
+    }
+    assert!(gist(GIST, &published(&"a".repeat(MAX_POST + 1))).is_none());
+}
+
+#[test]
+fn multipart_never_accepts_a_partial_gist_or_requests_another_url() {
+    let mut data = published(&"a".repeat(PART + 5));
+    let one = filename(1, 2);
+    let two = filename(2, 2);
+    data["files"][&two]["raw_url"] = json!("ignored");
+    for (key, value) in [
+        ("truncated", json!(true)),
+        ("size", json!(0)),
+        ("filename", json!(&one)),
+        ("content", json!("x\nyzz\r\n")),
+    ] {
+        let mut bad = data.clone();
+        bad["files"][&two][key] = value;
+        assert!(gist(GIST, &bad).is_none());
+    }
+    let mut bad = data.clone();
+    bad["files"][&one]["content"] = json!("short");
+    bad["files"][&one]["size"] = json!(5);
+    assert!(gist(GIST, &bad).is_none());
+    bad = data.clone();
+    bad["files"]["extra.txt"] = data["files"][&one].clone();
+    assert!(gist(GIST, &bad).is_none());
+    data["files"].as_object_mut().unwrap().remove(&two);
+    assert!(gist(GIST, &data).is_none());
+}
+
+// Build a real sequence-216 signed history in one pass.
+#[test]
+fn long_gist_verifies_offline_and_a_later_withdrawal_wins() {
+    let (bundle, openings) = examples();
+    let mut contact = bundle[..ENDS[1]].to_vec();
+    let pin = replay(&contact).unwrap().pin;
+    let mut head = pin.head;
+    for n in 3..=216u64 {
+        let c = hash(&n.to_be_bytes());
+        let p = [pin.id.as_slice(), &[I2], &n.to_be_bytes(), &head, &[4], &c].concat();
+        let frame = sign_test(40, "history", &p);
+        contact.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+        contact.extend_from_slice(&frame);
+        head = hash(&input("head", &p));
+    }
+    let line = post(&contact, &openings[0]);
+    let data = published(&line);
+    assert_eq!(data["files"].as_object().unwrap().len(), 2);
+    let (body, site) = gist(GIST, &data).unwrap();
+    let parts = data["files"].as_object().unwrap();
+    assert_eq!(assemble_gist(parts.iter().rev()).unwrap(), body);
+    assert!(assemble_gist(parts.iter().chain(parts.iter().take(1))).is_none());
+    assert_eq!(
+        check(&body, None, Some(&site)),
+        Some((Status::Active, Some(true)))
+    );
+    // Object order has no meaning. Moving bytes between file numbers does.
+    let mut swapped = data.clone();
+    for (i, j) in [(1, 2), (2, 1)] {
+        for k in ["size", "content"] {
+            swapped["files"][filename(i, 2)][k] = parts[&filename(j, 2)][k].clone();
+        }
+    }
+    assert!(gist(GIST, &swapped).is_none());
+    let notice = history::issue(&contact, 40, 5, &commitment(&pin.id, &openings[0]));
+    assert_eq!(
+        check(&body, Some(&replay(&notice).unwrap()), Some(&site)),
+        Some((Status::Revoked, None))
+    );
+    let mut mixed = data;
+    let last = &mut mixed["files"][filename(2, 2)]["content"];
+    let mut altered = last.as_str().unwrap().to_owned();
+    altered.replace_range(0..1, if altered.starts_with('A') { "B" } else { "A" });
+    *last = json!(altered);
+    let (other, _) = gist(GIST, &mixed).unwrap();
+    assert!(check(&other, None, Some(&site)).is_none());
 }

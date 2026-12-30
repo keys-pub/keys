@@ -1,5 +1,7 @@
 //! A private, single-hop assertion. No network lookup and no grant side effects.
-use super::history::{alice, compare, issue, replay, Change, History, ENDS, MAX_BUNDLE};
+use super::history::{
+    alice, compare, issue, replay, Change, History, Proof, ProofStatus, ENDS, MAX_BUNDLE,
+};
 use super::*;
 
 fn take<'a>(buf: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
@@ -29,10 +31,7 @@ fn label<'a>(buf: &mut &'a [u8]) -> Option<&'a str> {
     std::str::from_utf8(s).ok()
 }
 fn commitment(issuer: &HashBytes, opening: &[u8]) -> HashBytes {
-    hash(&input(
-        "introduction",
-        &[&issuer[..], &[I2], opening].concat(),
-    ))
+    Proof::Introduction.commitment(issuer, opening)
 }
 
 struct Introduction<'a> {
@@ -55,9 +54,7 @@ fn read<'a>(mut buf: &'a [u8], on_decode: impl FnOnce()) -> Option<Introduction<
         return None;
     }
     let reference = commitment(&issuer.pin.id, buf);
-    if !issuer.introductions.contains(&reference) && !issuer.withdrawn.contains(&reference) {
-        return None;
-    }
+    issuer.proofs.status(Proof::Introduction, &reference)?;
     on_decode();
     take(&mut buf, 32)?;
     if take(&mut buf, HASH_LEN)? != subject.pin.id {
@@ -109,7 +106,8 @@ impl Introduction<'_> {
             && includes(&self.subject, subject)
             && !issuer.retired
             && !subject.retired
-            && issuer.introductions.contains(&self.reference)
+            && issuer.proofs.status(Proof::Introduction, &self.reference)
+                == Some(ProofStatus::Active)
     }
 }
 

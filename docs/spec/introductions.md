@@ -4,6 +4,8 @@
 
 Anyone can introduce a contact they have directly checked. Each reader chooses whom to trust for each purpose. There is no required directory, social graph, global score, permanent chain of delegated trust or witness quorum. A one-key owner can issue or withdraw an introduction without enrolling a device.
 
+Track signed introductions and site claims in the same [typed history table](history.md#state-transitions). An introduction requires its own type, opening, subject and review. A claim or its withdrawal cannot satisfy any of these checks.
+
 ## What the owner attests
 
 Alice has personally compared the exact [owner checkpoint](history.md#comparing-checkpoints) with Carol, has agreed a local handle for that binding in a particular scope, and has Carol's permission to disclose it for that purpose. Show Alice and Carol the handle, scope, identity, checkpoint, intended recipient and forwarding risk before disclosure. Require affirmative consent over a private authenticated route. The signature attests to Alice's check. It supplies no cryptographic proof of consent, legal identity or exclusive account ownership. Neither side may substitute a claim, another introduction or a matching label for direct comparison.

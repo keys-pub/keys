@@ -46,6 +46,18 @@ Each installed format and dependency has a local permission and monotonically in
 2. Persist blocks, supersession and retired records, exact key pins, fork evidence, credentials and approvals, observed heads, withdrawals, owner journal and completed migrations against rollback separately from ordinary restorable vault contents. For each purpose persist accepted successor bindings and explicit exclusions. Never order versions by numeric comparison alone. An earlier file cannot silently reinstall an excluded format or key.
 3. If state cannot be proven current after restore, hold affected decisions. Re-establish policy locally, compare again, rebuild applicable trust and follow [writer recovery](devices.md#one-writer). Never restore MLS secrets, reservations, pending attachments or a stale writer as live. Reinstallation is no evidence of freshness. New unrelated identities can be created on a clean device.
 
+### One release check
+
+Use one local decision for a history export, document, disclosure, Archive, membership change, Welcome, message or file handoff. Record exactly the required facts at approval. Include the action and mode, immutable input and output references, session, authority and dependency revisions, exact signer, grant, destination and reviewed audience as applicable. For chat include the group ID, kind, parent or installed result point as appropriate, endpoint memberships and any one-use reservation. Ignore unrelated changes only when they cannot change the decision.
+
+Immediately before private use, installation, release, display or retry, under the relevant lock, require all of the following.
+
+1. The expected phase, operation and approved bytes match. Initial authorization is consumed once. A retry identifies a previously committed output and the same authorized destination. Recheck current session authorization after lock or restart.
+2. Every dependency is permitted at its recorded revision. Every required **current** permission, membership and local decision still holds. Recompute from durable state. Apply the action’s own time, fork, withdrawal, audience, completeness and evidence rules. For an authorized transition check its parent at installation and bind any subsequent output to its accepted result. Never let a transition invalidate its own required removal.
+3. Commit state, consumed handle and immutable output or its protected reference before handoff. A competing block or change must be serialized before or after this decision. On doubt stop, retain obligations and report why. Reapproval cannot revive an expired package, abandoned secret or discarded branch.
+
+These are local checks. They neither prove a remote recipient has accepted an item nor require an online freshness service. An older signed history may still be examined as evidence. Historical verification does not authorize a new use.
+
 ## Changing one purpose
 
 Install an independently reviewed implementation with authenticated distribution and rollback prevention. Removable media is sufficient. Check the actual software and provider through a route independent of any weakened primitive. If those dependencies are uncertain, use a clean device. Software availability never repins a contact.

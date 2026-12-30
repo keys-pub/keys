@@ -55,6 +55,63 @@ pub(super) struct Archive<'a> {
     pub custodian: HashBytes,
     pub key: &'a [u8],
 }
+// A shared replay table. The opening decoder and the permitted use stay typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proof {
+    Claim,
+    Introduction,
+}
+impl Proof {
+    pub(super) fn commitment(self, owner: &HashBytes, opening: &[u8]) -> HashBytes {
+        let domain = match self {
+            Self::Claim => "claim",
+            Self::Introduction => "introduction",
+        };
+        hash(&input(domain, &[owner.as_slice(), &[I2], opening].concat()))
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProofStatus {
+    Active,
+    Withdrawn,
+}
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Proofs(BTreeMap<HashBytes, (Proof, ProofStatus)>);
+impl Proofs {
+    pub(super) fn status(&self, kind: Proof, id: &HashBytes) -> Option<ProofStatus> {
+        let (stored, status) = self.0.get(id)?;
+        (*stored == kind).then_some(*status)
+    }
+    fn apply(&mut self, op: u8, id: HashBytes) -> Option<()> {
+        let kind = match op {
+            4 | 5 => Proof::Claim,
+            9 | 10 => Proof::Introduction,
+            _ => return None,
+        };
+        match op {
+            4 | 9 if !self.0.contains_key(&id) => {
+                self.0.insert(id, (kind, ProofStatus::Active));
+            }
+            5 | 10 if self.status(kind, &id) == Some(ProofStatus::Active) => {
+                self.0.insert(id, (kind, ProofStatus::Withdrawn));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    fn retire(&mut self) {
+        for (_, state) in self.0.values_mut() {
+            *state = ProofStatus::Withdrawn;
+        }
+    }
+    fn open_count(&self) -> usize {
+        self.0
+            .values()
+            .filter(|(_, state)| *state == ProofStatus::Active)
+            .count()
+    }
+}
+
 pub(super) struct History<'a> {
     pub owner: &'a [u8],
     prefixes: Vec<&'a [u8]>,
@@ -63,10 +120,7 @@ pub(super) struct History<'a> {
     pub delegated: bool,
     pub devices: BTreeMap<HashBytes, (u8, &'a [u8])>,
     pub archives: BTreeMap<HashBytes, Archive<'a>>,
-    pub active: BTreeSet<HashBytes>,
-    pub revoked: BTreeSet<HashBytes>,
-    pub introductions: BTreeSet<HashBytes>,
-    pub withdrawn: BTreeSet<HashBytes>,
+    pub proofs: Proofs,
     pub retired: bool,
 }
 impl History<'_> {
@@ -86,8 +140,7 @@ impl History<'_> {
         (!self.retired && a.format == A2).then_some(a.key)
     }
     fn room(&self) -> bool {
-        let n =
-            self.devices.len() + self.archives.len() + self.active.len() + self.introductions.len();
+        let n = self.devices.len() + self.archives.len() + self.proofs.open_count();
         self.devices.len() <= 8 && self.archives.len() <= 8 && room_to_close(self.pin.sequence, n)
     }
 }
@@ -121,16 +174,12 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         retired: false,
         devices: BTreeMap::new(),
         archives: BTreeMap::new(),
-        active: BTreeSet::new(),
-        revoked: BTreeSet::new(),
-        introductions: BTreeSet::new(),
-        withdrawn: BTreeSet::new(),
+        proofs: Proofs::default(),
     };
     // Retain used keys and commitments after withdrawal.
     let mut signers = BTreeSet::from([raw]);
     let mut recipients = BTreeSet::new();
     let mut components = BTreeSet::new();
-    let mut commitments = BTreeSet::new();
     let mut seen_heads = BTreeSet::new();
     while !rest.is_empty() {
         if state.retired || state.prefixes.len() == MAX_FRAMES {
@@ -165,30 +214,9 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
                 state.retired = true;
                 state.devices.clear();
                 state.archives.clear();
-                state.revoked.append(&mut state.active);
-                state.withdrawn.append(&mut state.introductions);
+                state.proofs.retire();
             }
-            4 | 9 => {
-                let c: HashBytes = arg.try_into().ok()?;
-                if !commitments.insert(c) {
-                    return None;
-                }
-                if op == 4 {
-                    state.active.insert(c);
-                } else {
-                    state.introductions.insert(c);
-                }
-            }
-            5 | 10 => {
-                let c: HashBytes = arg.try_into().ok()?;
-                if op == 5 && state.active.remove(&c) {
-                    state.revoked.insert(c);
-                } else if op == 10 && state.introductions.remove(&c) {
-                    state.withdrawn.insert(c);
-                } else {
-                    return None;
-                }
-            }
+            4 | 5 | 9 | 10 => state.proofs.apply(op, arg.try_into().ok()?)?,
             6 => {
                 let g: HashBytes = arg.try_into().ok()?;
                 state.devices.remove(&g)?;
@@ -433,9 +461,35 @@ fn every_open_capability_reserves_closure_space() {
     assert!(!room_to_close(u64::MAX, 2));
     let b = bytes(&fixtures()["contact"]);
     let mut h = alice(&b, 6); // two devices, two Archive grants, one introduction
-    h.active.insert([1; 48]);
+    h.proofs.apply(4, [1; 48]).unwrap();
     h.pin.sequence = 1017;
     assert!(h.room());
     h.pin.sequence += 1;
     assert!(!h.room());
+}
+
+#[test]
+fn commitments_are_typed_and_never_recycled() {
+    let mut p = Proofs::default();
+    let c = Proof::Claim.commitment(&[1; 48], b"same opening");
+    let t = Proof::Introduction.commitment(&[1; 48], b"same opening");
+    assert_ne!(c, t);
+    p.apply(4, c).unwrap();
+    assert_eq!(p.status(Proof::Introduction, &c), None);
+    assert!(p.apply(10, c).is_none());
+    assert!(p.apply(9, c).is_none());
+    p.apply(9, t).unwrap();
+    assert_eq!(p.open_count(), 2);
+    p.apply(5, c).unwrap();
+    assert_eq!(p.status(Proof::Claim, &c), Some(ProofStatus::Withdrawn));
+    for op in [4, 5, 9, 10] {
+        assert!(p.apply(op, c).is_none());
+    }
+    assert_eq!(p.open_count(), 1);
+    p.retire();
+    assert_eq!(
+        p.status(Proof::Introduction, &t),
+        Some(ProofStatus::Withdrawn)
+    );
+    assert_eq!(p.open_count(), 0);
 }
