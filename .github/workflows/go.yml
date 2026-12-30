@@ -41,8 +41,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Test Keys.pub Protocol 2 vectors
         run: cargo test --locked --manifest-path docs/spec/conformance/Cargo.toml
-      - name: Exercise private MLS handshakes and a 256-device group
-        run: cargo test --release --locked --manifest-path docs/spec/conformance/mls/Cargo.toml
+      - name: Check MLS recovery, real-time expiry and a 256-device group
+        run: cargo test --release --locked --manifest-path docs/spec/conformance/mls/Cargo.toml -- --include-ignored --test-threads=1
   test:
     strategy:
       matrix:

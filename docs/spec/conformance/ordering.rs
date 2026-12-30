@@ -25,7 +25,12 @@ const EVE: E = e(5, 17);
 const ADMINS: [Id; 2] = [AM.owner, BOB.owner];
 const MEMBERS: [E; 6] = [AM, AP, BOB, CAROL, C2ND, DAN];
 const BASE: Parent = Parent {
-    group: [5; 48],
+    // Hash of the test group's C2 policy, checked when reconstructing offers.
+    group: [
+        220, 217, 102, 35, 228, 27, 2, 43, 2, 240, 234, 119, 229, 89, 3, 34, 129, 49, 182, 66, 225,
+        9, 48, 224, 104, 95, 210, 108, 166, 16, 69, 209, 173, 98, 122, 87, 236, 220, 24, 89, 66,
+        177, 103, 92, 148, 71, 72, 237,
+    ],
     epoch: 7,
     transcript: [6; 48],
 };
@@ -140,6 +145,8 @@ enum Decision {
 }
 
 struct Round {
+    // Exact provider-authenticated Evicts, retained even after losing a round.
+    removals: Vec<Candidate>,
     parent: Parent,
     roster: Roster,
     revoked: Roster,
@@ -156,6 +163,7 @@ impl Round {
             revoked: Roster::new(),
             local,
             candidates: vec![],
+            removals: vec![],
             suspended: false,
             closed: false,
         }
@@ -199,6 +207,12 @@ impl Round {
                 .candidates
                 .iter()
                 .any(|c| matches!(c.change,Evict(i) if next.iter().any(|e|e.owner==i)));
+        self.removals.extend(
+            self.candidates
+                .iter()
+                .copied()
+                .filter(|c| matches!(c.change, Evict(_))),
+        );
         self.closed = true;
         self.candidates.clear();
         if !next.contains(&self.local) || self.revoked.contains(&self.local) {

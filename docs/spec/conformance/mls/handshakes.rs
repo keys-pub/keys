@@ -1,16 +1,18 @@
 //! Fresh, in-memory fixtures. These exercise a single pinned experimental MLS suite.
 //! The policy models in the parent crate test the separate application decisions.
+mod commit;
 mod evidence;
+mod lifecycle;
+use commit::{stage, Change};
 use evidence::{Capture, Parent};
 use openmls::prelude::tls_codec::{Deserialize, Serialize};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_libcrux_crypto::Provider as Libcrux;
 use sha2::{Digest, Sha384};
-const EXT: [ExtensionType; 3] = [
+const EXT: [ExtensionType; 2] = [
     ExtensionType::Unknown(0xf101),
     ExtensionType::Unknown(0xf102),
-    ExtensionType::Unknown(0xf103),
 ];
 type Cs = Ciphersuite;
 const C2: Cs = Cs::MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44;
@@ -73,11 +75,8 @@ fn kp_at(
 ) -> KeyPackage {
     let span = lt.not_after().checked_sub(lt.not_before()).unwrap();
     assert!((1..=604800).contains(&span));
-    let ext = match binding.len() {
-        82 => 0xf102,
-        329 => 0xf103,
-        _ => panic!("unexpected binding"),
-    };
+    assert_eq!(binding.len(), 82);
+    let ext = 0xf102;
     let b = KeyPackage::builder()
         .key_package_lifetime(lt)
         .leaf_node_capabilities(caps(cs))
@@ -189,25 +188,75 @@ fn generated(cs: Cs) -> Enrollee {
     }
 }
 
-// The caller supplies the eligibility decision and independently confirmed
-// target. Exercise the same MLS transition for both kinds of stranded device.
-fn replace_leaf(
-    ag: &mut MlsGroup,
-    a: &Enrollee,
+// The policy tests cover consent. These constructors use the same offer
+// shape for every recovery reason under an already checked parent.
+fn point(g: &MlsGroup) -> Vec<u8> {
+    cat(&[
+        &g.epoch().as_u64().to_be_bytes(),
+        g.public_group().group_context().confirmed_transcript_hash(),
+    ])
+}
+fn encode_set(es: &[&[u8]]) -> Vec<u8> {
+    assert!(
+        (1..=256).contains(&es.len())
+            && es.iter().all(|e| e.len() == 96)
+            && es.is_sorted_by(|a, b| a < b)
+    );
+    cat(&[&(es.len() as u16).to_be_bytes(), &es.concat()])
+}
+fn replacement_offer(
+    g: &MlsGroup,
+    policy: &[u8],
+    target: &[u8],
+    nonce: &[u8],
+    targets: &[&[u8]],
+) -> Vec<u8> {
+    assert_eq!(nonce.len(), 32);
+    assert_eq!(
+        g.group_id().as_slice(),
+        hash(&cat(&[&d("mls-group"), policy]))
+    );
+    let members: Vec<_> = g.members().collect();
+    let mut all: Vec<_> = members
+        .iter()
+        .map(|m| &m.credential.serialized_content()[50..146])
+        .collect();
+    all.sort();
+    let me = members
+        .iter()
+        .find(|m| m.index == g.own_leaf_index())
+        .unwrap();
+    let sponsor = &me.credential.serialized_content()[50..146];
+    assert!(
+        targets.contains(&target)
+            && !targets.contains(&sponsor)
+            && targets.iter().all(|t| all.contains(t))
+    );
+    cat(&[
+        &[2, 5],
+        nonce,
+        &(policy.len() as u16).to_be_bytes(),
+        policy,
+        &point(g),
+        &g.extensions().unknown(0xf101).unwrap().0[1..],
+        sponsor,
+        sponsor,
+        target,
+        &encode_set(&all),
+        &encode_set(targets),
+    ])
+}
+fn replacement_package(
+    ag: &MlsGroup,
     b: &Enrollee,
-) -> (SignatureKeyPair, MlsMessageOut, MlsMessageOut) {
-    let p = &a.provider;
+    policy: &[u8],
+    targets: &[&[u8]],
+) -> (LeafNodeIndex, SignatureKeyPair, KeyPackage) {
+    use openmls_traits::random::OpenMlsRand;
     let q = &b.provider;
     let cs = ag.ciphersuite();
     let secret = &b.device_secret;
     let key = &b.device_public;
-    let id = ag.group_id().as_slice();
-    let point = cat(&[
-        &ag.epoch().as_u64().to_be_bytes(),
-        ag.public_group()
-            .group_context()
-            .confirmed_transcript_hash(),
-    ]);
     let bi = ag
         .members()
         .find(|m| m.credential.serialized_content()[50..146] == b.e)
@@ -230,50 +279,34 @@ fn replace_leaf(
         credential: BasicCredential::new(cat(&[&prefix, &s])).into(),
         signature_key: r.public().into(),
     };
-    let rep = cat(&[
-        &[2],
-        id,
-        &point,
-        &a.e,
-        &b.e,
-        &q.rand().random_vec(32).unwrap(),
-    ]);
+
+    let nonce = q.rand().random_vec(32).unwrap();
+    let rep = binding(&replacement_offer(ag, policy, &b.e, &nonce, targets));
+    if targets.len() > 1 {
+        assert_ne!(
+            rep,
+            binding(&replacement_offer(ag, policy, &b.e, &nonce, &[&b.e]))
+        );
+    }
     let pkg = kp(q, cs, &r, cred, rep);
-    ag.set_aad(vec![2, 6]);
-    let swap = ag
-        .swap_members(
-            p,
-            &a.leaf.signer(p.crypto()),
-            &[bi],
-            std::slice::from_ref(&pkg),
-        )
-        .unwrap();
-    let staged = ag.pending_commit().unwrap();
-    assert!(staged.update_path_leaf_node().is_some());
-    assert_eq!(staged.queued_proposals().count(), 2);
-    assert!(staged
-        .queued_proposals()
-        .all(|q| q.proposal_or_ref_type() == ProposalOrRefType::Proposal));
-    assert_eq!(
-        staged
-            .remove_proposals()
-            .next()
-            .unwrap()
-            .remove_proposal()
-            .removed(),
-        bi
-    );
-    assert_eq!(
-        staged
-            .add_proposals()
-            .next()
-            .unwrap()
-            .add_proposal()
-            .key_package(),
-        &pkg
+    (bi, r, pkg)
+}
+fn replace_leaf(
+    ag: &mut MlsGroup,
+    a: &Enrollee,
+    b: &Enrollee,
+    policy: &[u8],
+) -> (SignatureKeyPair, MlsMessageOut, MlsMessageOut) {
+    let p = &a.provider;
+    let (bi, r, pkg) = replacement_package(ag, b, policy, &[&b.e]);
+    let (ct, w) = stage(
+        ag,
+        p,
+        &a.leaf.signer(p.crypto()),
+        Change::Repair(&[bi], &[pkg], policy),
     );
     ag.merge_pending_commit(p).unwrap();
-    (r, swap.commit, swap.welcome)
+    (r, ct, w.unwrap())
 }
 
 fn scale(cs: Cs, n: usize) {
@@ -324,10 +357,8 @@ fn scale(cs: Cs, n: usize) {
             binding(&offer),
         ));
     }
-    ag.set_aad(vec![2, 3]);
-    let (commit, w, _) = ag
-        .add_members(p, &a.leaf.signer(p.crypto()), &list)
-        .unwrap();
+    let (commit, w) = stage(&mut ag, p, &a.leaf.signer(p.crypto()), Change::Admit(&list));
+    let w = w.unwrap();
     let pc = ag.pending_commit().unwrap();
     assert!(pc.update_path_leaf_node().is_some());
     assert_eq!(pc.add_proposals().count(), n - 1);
@@ -437,26 +468,23 @@ fn delayed(cs: Cs, when: &str) {
     let start = agreed(1, &[0; 56], b, &cat(&[&[0, 2], &a.e, &b.e]));
     let lt = Lifetime::new(4);
     let bk = kp_at(&b.provider, cs, &b.leaf, b.cred.clone(), start, lt);
-    ag.set_aad(vec![2, 3]);
-    let (_, w, gi) = ag
-        .add_members(p, &a.leaf.signer(p.crypto()), &[bk])
-        .unwrap();
+    let (_, w) = stage(&mut ag, p, &a.leaf.signer(p.crypto()), Change::Admit(&[bk]));
+    let w = w.unwrap();
     ag.merge_pending_commit(p).unwrap();
     let mut bg = join(&b.provider, &cfg, &w);
     let mut point = cat(&[
         &1u64.to_be_bytes(),
-        gi.unwrap().group_context().confirmed_transcript_hash(),
+        ag.public_group()
+            .group_context()
+            .confirmed_transcript_hash(),
     ]);
     let refresh = |bg: &mut MlsGroup, ag: &mut MlsGroup| {
-        bg.set_aad(vec![2, 5]);
-        let (r, none, _) = bg
-            .self_update(
-                &b.provider,
-                &b.leaf.signer(b.provider.crypto()),
-                LeafNodeParameters::default(),
-            )
-            .unwrap()
-            .into_messages();
+        let (r, none) = stage(
+            bg,
+            &b.provider,
+            &b.leaf.signer(b.provider.crypto()),
+            Change::Refresh,
+        );
         assert!(none.is_none());
         let staged = bg.pending_commit().unwrap();
         assert!(staged.update_path_leaf_node().is_some());
@@ -496,10 +524,8 @@ fn delayed(cs: Cs, when: &str) {
     let roster = cat(&[&[0, 3], &a.e, &b.e, &c.e]);
     let fresh = agreed(2, &point, c, &roster);
     let ck = kp(&c.provider, cs, &c.leaf, c.cred.clone(), fresh);
-    ag.set_aad(vec![2, 3]);
-    let (commit, late, _) = ag
-        .add_members(p, &a.leaf.signer(p.crypto()), &[ck])
-        .unwrap();
+    let (commit, late) = stage(&mut ag, p, &a.leaf.signer(p.crypto()), Change::Admit(&[ck]));
+    let late = late.unwrap();
     ag.merge_pending_commit(p).unwrap();
     step(&b.provider, &mut bg, &commit);
     assert_eq!(
@@ -549,7 +575,7 @@ fn delayed(cs: Cs, when: &str) {
                 .unwrap()
                 .is_none());
             refresh(&mut bg, &mut ag);
-            let (new_key, repair, welcome) = replace_leaf(&mut ag, a, c);
+            let (new_key, repair, welcome) = replace_leaf(&mut ag, a, c, &policy);
             step(&b.provider, &mut bg, &repair);
             let mut cg = join(&c.provider, &cfg, &welcome);
             for g in [&ag, &bg, &cg] {
@@ -611,14 +637,23 @@ fn branch(cs: Cs) {
             kp(&x.provider, cs, &x.leaf, x.cred.clone(), binding(&offer))
         })
         .collect();
-    ag.set_aad(vec![2, 3]);
-    let (_, w, _) = ag
-        .add_members(p, &a.leaf.signer(p.crypto()), &list)
-        .unwrap();
+    let (_, w) = stage(&mut ag, p, &a.leaf.signer(p.crypto()), Change::Admit(&list));
+    let w = w.unwrap();
     ag.merge_pending_commit(p).unwrap();
-    let mut bg = join(q, &cfg, &w);
-    let mut cg = join(&c.provider, &cfg, &w);
-    let mut dg = join(&dave.provider, &cfg, &w);
+    let receive = |x: &Enrollee, k: &KeyPackage| {
+        StagedWelcome::new_from_welcome(
+            &x.provider,
+            cfg.join_config(),
+            lifecycle::single(&w, k, a),
+            None,
+        )
+        .unwrap()
+        .into_group(&x.provider)
+        .unwrap()
+    };
+    let mut bg = receive(b, &list[0]);
+    let mut cg = receive(c, &list[1]);
+    let mut dg = receive(dave, &list[2]);
     for g in [&bg, &cg, &dg] {
         assert_eq!(
             g.epoch_authenticator().as_slice(),
@@ -630,13 +665,11 @@ fn branch(cs: Cs) {
     let di = dg.own_leaf_index();
     // Two administrators, each with permission at the same common point.
     // A expels C. B expels D. No app traffic before reconciliation.
-    ag.set_aad(vec![2, 1]);
-    bg.set_aad(vec![2, 1]);
     let anchor = Parent::from(&ag);
     let from_a = Capture::new(a.leaf.signer(p.crypto()), &anchor, ag.own_leaf_index());
     let from_b = Capture::new(b.leaf.signer(q.crypto()), &anchor, bi);
-    let (ac, _, _) = ag.remove_members(p, &from_a, &[ci]).unwrap();
-    let (bd, _, _) = bg.remove_members(q, &from_b, &[di]).unwrap();
+    let (ac, _) = stage(&mut ag, p, &from_a, Change::Evict(&[ci]));
+    let (bd, _) = stage(&mut bg, q, &from_b, Change::Evict(&[di]));
     ag.merge_pending_commit(p).unwrap();
     bg.merge_pending_commit(q).unwrap();
     step(&c.provider, &mut cg, &bd);
@@ -657,20 +690,22 @@ fn branch(cs: Cs) {
     // The two signed actions are checked against the public parent and
     // local installations on each side. Carry B's decision onto A's path.
     let admins = [a.e.as_slice(), b.e.as_slice()];
-    let (first, removed_a) = from_a.finish(&ag, &dg, admins);
-    let (second, removed_b) = from_b.finish(&bg, &cg, admins);
+    let (first, removed_a) = from_a.finish(&ag, &dg, admins, None);
+    let (second, removed_b) = from_b.finish(&bg, &cg, admins, Some(point(&ag).try_into().unwrap()));
     assert!(first < second);
     assert_eq!((removed_a, removed_b), (ci, di));
-    ag.set_aad(vec![2, 1]);
-    let (ad, _, _) = ag
-        .remove_members(p, &a.leaf.signer(p.crypto()), &[removed_b])
-        .unwrap();
+    let (ad, _) = stage(
+        &mut ag,
+        p,
+        &a.leaf.signer(p.crypto()),
+        Change::Evict(&[removed_b]),
+    );
     ag.merge_pending_commit(p).unwrap();
     step(&dave.provider, &mut dg, &ad);
     assert!(!dg.is_active());
     assert_eq!(ag.members().count(), 2);
     // Continuing B reserves an entirely fresh leaf on the same device grant.
-    let (r, _, welcome) = replace_leaf(&mut ag, a, b);
+    let (r, _, welcome) = replace_leaf(&mut ag, a, b, &policy);
     bg.delete(q.storage()).unwrap();
     drop(bg);
     assert!(MlsGroup::load(q.storage(), &gid).unwrap().is_none());
