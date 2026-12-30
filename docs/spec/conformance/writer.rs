@@ -67,7 +67,7 @@ struct Entry {
     revision: u64,
     history: Vec<u8>,
     private: Vec<Vec<u8>>,
-    reserved: Option<(Purpose, Vec<u8>)>,
+    reserved: Option<(Purpose, Vec<u8>, Vec<HashBytes>)>,
 }
 impl Entry {
     fn authority(&self) -> Option<permissions::Authority<'_>> {
@@ -78,32 +78,38 @@ impl Entry {
         Some(known)
     }
     fn stage(&self, purpose: Purpose, p: &[u8]) -> Option<Self> {
+        self.reserve(purpose, p, &[])
+    }
+    fn reserve(&self, purpose: Purpose, p: &[u8], omit: &[HashBytes]) -> Option<Self> {
         let prior = history::replay(&self.history)?;
         if prior.retired
             || self.reserved.is_some()
             || match purpose {
-                Permission => !self.authority()?.prepare(p),
-                PublicHistory => !p.starts_with(
-                    &[
-                        prior.pin.id.as_slice(),
-                        &[I2],
-                        &(prior.pin.sequence + 1).to_be_bytes(),
-                        &prior.pin.head,
-                    ]
-                    .concat(),
-                ),
+                Permission => !omit.is_empty() || !self.authority()?.prepare(p),
+                PublicHistory => {
+                    !self.authority()?.check_snapshot(p, omit)
+                        || !p.starts_with(
+                            &[
+                                prior.pin.id.as_slice(),
+                                &[I3],
+                                &(prior.pin.sequence + 1).to_be_bytes(),
+                                &prior.pin.head,
+                            ]
+                            .concat(),
+                        )
+                }
             }
         {
             return None;
         }
         Some(Self {
             revision: self.revision.checked_add(1)?,
-            reserved: Some((purpose, p.into())),
+            reserved: Some((purpose, p.into(), omit.into())),
             ..self.clone()
         })
     }
     fn finish(&self, signed: &[u8]) -> Option<Self> {
-        let (purpose, p) = self.reserved.as_ref()?;
+        let (purpose, p, omit) = self.reserved.as_ref()?;
         if signed.len() != p.len() + SIG || !signed.starts_with(p) {
             return None;
         }
@@ -114,6 +120,9 @@ impl Entry {
         };
         match purpose {
             PublicHistory => {
+                if !self.authority()?.check_snapshot(p, omit) {
+                    return None;
+                }
                 done.history = history::append(&self.history, signed);
                 history::replay(&done.history)?;
             }
@@ -142,7 +151,7 @@ impl Anchor {
     fn advance(&mut self, from: &Entry, to: &Entry) -> Option<()> {
         self.resume(from)?;
         let expected = match &to.reserved {
-            Some((purpose, p)) => from.stage(*purpose, p)?,
+            Some((purpose, p, omit)) => from.reserve(*purpose, p, omit)?,
             None => match from.reserved.as_ref()?.0 {
                 PublicHistory => {
                     from.finish(to.history.strip_prefix(from.history.as_slice())?.get(2..)?)?
@@ -162,7 +171,7 @@ impl Anchor {
         purpose: Purpose,
         approved: &[u8],
     ) -> Option<&'a [u8]> {
-        let (role, p) = self.resume(journal)?.reserved.as_ref()?;
+        let (role, p, _) = self.resume(journal)?.reserved.as_ref()?;
         (*role == purpose && p == approved).then_some(p)
     }
     fn export<'a>(&self, journal: &'a Entry) -> Option<&'a [u8]> {
@@ -181,7 +190,9 @@ fn restart_before_and_after_the_withdrawal_cannot_sign_a_sibling() {
         instance: 42,
         revision: 12,
         history: raw[..base].to_vec(),
-        private: vec![],
+        private: ["mac", "phone"]
+            .map(|n| permissions::record(&fixtures(), n))
+            .into(),
         reserved: None,
     };
     let mut a = Anchor {
@@ -241,8 +252,8 @@ fn private_changes_use_the_same_protected_revision_even_with_an_identical_contac
     let ready = Entry {
         instance: 21,
         revision: 5,
-        history: raw[..history::CREATED_END].to_vec(),
-        private: vec![],
+        history: raw[..history::ENDS[1]].to_vec(),
+        private: vec![record(&v, "mac"), record(&v, "phone")],
         reserved: None,
     };
     let mut a = Anchor {
@@ -251,7 +262,7 @@ fn private_changes_use_the_same_protected_revision_even_with_an_identical_contac
     };
     let mut latest = ready.clone();
     let mut held = None;
-    for name in ["mac", "linked", "withdrawMac"] {
+    for name in ["linked", "withdrawMac"] {
         let bytes = record(&v, name);
         let p = &bytes[..bytes.len() - SIG];
         let staged = latest.stage(Permission, p).unwrap();
@@ -295,4 +306,72 @@ fn private_changes_use_the_same_protected_revision_even_with_an_identical_contac
     let retired = staged.finish(retire).unwrap();
     assert_eq!(retired.private, latest.private);
     assert!(retired.authority().unwrap().contact.retired);
+}
+
+#[test]
+fn registry_change_reserves_survivors_and_omissions_before_signing() {
+    use permissions::{record, reference, CHAT, DOCUMENT};
+    let v = fixtures();
+    let raw = bytes(&v["contact"]);
+    let base = history::ENDS[2];
+    let ready = Entry {
+        instance: 41,
+        revision: 115,
+        history: raw[..base].to_vec(),
+        private: ["mac", "phone", "linked", "recovery"]
+            .map(|n| record(&v, n))
+            .into(),
+        reserved: None,
+    };
+    let mut a = Anchor {
+        current: ready.clone(),
+        exclusive: true,
+    };
+    let cert = record(&v, "replacement");
+    let staged = ready.stage(Permission, &cert[..cert.len() - SIG]).unwrap();
+    a.advance(&ready, &staged).unwrap();
+    let pending = staged.finish(&cert).unwrap();
+    a.advance(&staged, &pending).unwrap();
+    let mac = reference(&v, "mac");
+    let phone = reference(&v, "phone");
+    let replacement = reference(&v, "replacement");
+    let linked = reference(&v, "linked");
+    let cold = reference(&v, "recovery");
+    let before = pending.authority().unwrap();
+    assert!(before.signer(&mac, CHAT).is_some());
+    assert!(before.signer(&replacement, DOCUMENT).is_none());
+    let frame = &raw[base + 2..history::ENDS[3]];
+    let p = &frame[..frame.len() - SIG];
+    for omit in [&[][..], &[phone], &[linked], &[mac, mac], &[mac, phone]] {
+        assert!(pending.reserve(PublicHistory, p, omit).is_none());
+    }
+    let accidental = history::issue(&pending.history, 1, 11, &[]);
+    assert!(pending
+        .reserve(
+            PublicHistory,
+            &accidental[base + 2..accidental.len() - SIG],
+            &[mac]
+        )
+        .is_none());
+    let reserved = pending.reserve(PublicHistory, p, &[mac]).unwrap();
+    a.advance(&pending, &reserved).unwrap();
+    let mut different = p.to_vec();
+    different[registry::CONTEXT + 1] ^= 1;
+    assert!(a.authorize(&reserved, PublicHistory, &different).is_none());
+    assert_eq!(a.authorize(&reserved, PublicHistory, p), Some(p));
+    let mut incomplete = reserved.clone();
+    incomplete.private.pop();
+    assert!(a.resume(&incomplete).is_none());
+    assert!(a.export(&pending).is_none());
+    let done = reserved.finish(frame).unwrap();
+    assert!(a.export(&done).is_none());
+    a.advance(&reserved, &done).unwrap();
+    assert_eq!(a.export(&done), Some(&raw[..history::ENDS[3]]));
+    assert!(a.resume(&reserved).is_none());
+    let latest = done.authority().unwrap();
+    assert!(latest.signer(&mac, CHAT).is_none());
+    assert!(latest.signer(&phone, CHAT).is_some());
+    assert!(latest.signer(&replacement, DOCUMENT).is_some());
+    assert!(latest.a2(&linked).is_none());
+    assert!(latest.a2(&cold).is_some());
 }

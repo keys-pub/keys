@@ -24,6 +24,7 @@ mod history;
 mod introductions;
 mod ordering;
 mod permissions;
+mod registry;
 mod transition;
 mod writer;
 
@@ -43,7 +44,7 @@ const TYPED_HEADER: usize = SIGNED_HEADER + 1;
 const DOCUMENT_HEADER: usize = TYPED_HEADER + PUBLIC_KEY + ID_LEN + 3 * HASH_LEN + 1 + 8 + SIG;
 const CREDENTIAL: usize = TYPED_HEADER + ID_LEN + 2 * HASH_LEN + SIG;
 // Independent registries. Do not treat equal codes as interchangeable.
-const I2: u8 = 2;
+const I3: u8 = 3;
 const S3: u8 = 3;
 const D2: u8 = 2;
 const A2: u8 = 2;
@@ -73,13 +74,13 @@ fn signing(n: u8) -> Public {
 fn identity_id(owner: &Public) -> IdentityId {
     IdentityId(hash(&input(
         "identity",
-        &[&[I2][..], owner.encode().as_slice()].concat(),
+        &[&[I3][..], owner.encode().as_slice()].concat(),
     )))
 }
 fn signer_id(key: &Public) -> SignerId {
     SignerId(hash(&input(
         "signer",
-        &[&[I2][..], key.encode().as_slice()].concat(),
+        &[&[I3][..], key.encode().as_slice()].concat(),
     )))
 }
 fn display_id(hrp: &str, id: &HashBytes) -> String {
@@ -114,9 +115,9 @@ fn full_ids_are_typed_and_canonical() {
     let signer = signer_id(&signing(4));
     assert_eq!(bytes(&v["signerID"]), signer.0);
     let identity_text =
-        "keys12dryanzatp3p4praw92azn6ks6dpchrzzlx3fmt7em42gkngpszaauj2xykgxzl6z8r0eexft3z55gzsm6x";
+        "keys1e23c6zv6vpme3gmrk67j9rmqel66vgtrck5cxphdv09nuf00l5hkaa7jyr2xqsdrxla5hz7rz5l0jknp3nn";
     let signer_text =
-        "ksig1k96eq8ns4sk3gwlaut0z9g8patj5wl9w2u05sqenecjfrrq45sz7uk8denlcay8z3xwyjate96d4ug544cn";
+        "ksig1vrpwcj2sxql53n788zlv2aqrm9x2fr8pur0lcet40m93gjy7fev0skd04d5gsup2pfq8300phxwzkf7hjce";
     assert_eq!(parse_identity(identity_text), Some(id));
     assert_eq!(parse_signer(signer_text), Some(signer));
     assert_eq!(parse_signer(identity_text), None);
@@ -130,7 +131,7 @@ fn full_ids_are_typed_and_canonical() {
         &legacy_checksum,
         &shortened,
         // Valid Bech32m checksum over nonzero padding.
-        "keys12dryanzatp3p4praw92azn6ks6dpchrzzlx3fmt7em42gkngpszaauj2xykgxzl6z8r0eexft3z5445yw85",
+        "keys1e23c6zv6vpme3gmrk67j9rmqel66vgtrck5cxphdv09nuf00l5hkaa7jyr2xqsdrxla5hz7rz5l0nt94ywp",
     ] {
         assert_eq!(parse_identity(invalid), None);
     }
@@ -150,7 +151,7 @@ fn authenticated<'a>(
     role: &str,
     key: &Public,
 ) -> Option<&'a [u8]> {
-    if f.len() != size || f[ID_LEN..TYPED_HEADER] != [format, I2] || f[..ID_LEN] != signer_id(key).0
+    if f.len() != size || f[ID_LEN..TYPED_HEADER] != [format, I3] || f[..ID_LEN] != signer_id(key).0
     {
         return None;
     }
@@ -162,7 +163,7 @@ fn authenticated<'a>(
 // fixture's selected checkpoint, without claiming a signing time or live approval.
 fn valid_signature(v: &Value, text: &[u8], signed: &[u8], mode: u8, binding: HashBytes) -> bool {
     let bundle = bytes(&v["contact"]);
-    let state = permissions::sample(v, &bundle, 1, &["mac"]);
+    let state = permissions::sample(v, &bundle, 2, &["mac"]);
     authorized_signature(&state, text, signed, mode, binding)
 }
 
@@ -264,11 +265,13 @@ fn direct_and_delegated_documents_use_distinct_grants() {
     assert_eq!(DOCUMENT_HEADER, 5512);
     for (n, names, owner_ok, mac_ok) in [
         (1, &[][..], true, false),
-        (1, &["mac"], true, true),
+        (1, &["mac"], true, false),
+        (2, &["mac"], true, true),
         (2, &["mac", "phone"], true, true),
         (2, &["mac", "withdrawMac"], true, false),
         (3, &["withdrawMac", "mac", "replacement"], true, false),
-        (4, &["mac"], false, false),
+        (4, &["mac"], true, false),
+        (5, &["mac"], false, false),
     ] {
         let state = permissions::sample(&v, &bundle, n, names);
         assert_eq!(
@@ -461,7 +464,7 @@ fn open_archive(
         return unseal(blob, key, &binding, len);
     }
     let contact = bytes(&v["contact"]);
-    let state = permissions::sample(v, &contact, 1, &["mac"]);
+    let state = permissions::sample(v, &contact, 2, &["mac"]);
     read_chunks(blob, key, &binding, len, Some(&state))
 }
 
@@ -575,7 +578,7 @@ fn context(v: &Value) -> Context {
     let alice: HashBytes = bytes(&v["identity"]).try_into().unwrap();
     let mut admins = [alice, identity_id(&signing(14)).0];
     admins.sort();
-    let policy = [&[C2, I2, 0][..], &[22; 32], &[2], &admins[0], &admins[1]].concat();
+    let policy = [&[C2, I3, 0][..], &[22; 32], &[2], &admins[0], &admins[1]].concat();
     Context {
         group: hash(&input("mls-group", &policy)),
         epoch: 7,
@@ -738,8 +741,8 @@ fn header_for(v: &Value, mode: u8, binding: HashBytes, len: u64, digest: HashByt
 fn attached_refusal_never_reads_the_document_or_trusts_an_old_trailer() {
     let v = fixtures();
     let contact = bytes(&v["contact"]);
-    let live = permissions::sample(&v, &contact, 1, &["mac"]);
-    let closed = permissions::sample(&v, &contact, 1, &["mac", "withdrawMac"]);
+    let live = permissions::sample(&v, &contact, 2, &["mac"]);
+    let closed = permissions::sample(&v, &contact, 2, &["mac", "withdrawMac"]);
     let msg = v["message"].as_str().unwrap().as_bytes();
     let header = bytes(&v["detached"]);
     let mut damaged = header.clone();
@@ -769,7 +772,7 @@ fn attached_refusal_never_reads_the_document_or_trusts_an_old_trailer() {
 fn signed_length_digest_eof_and_final_authority_all_gate_release() {
     let v = fixtures();
     let contact = bytes(&v["contact"]);
-    let state = permissions::sample(&v, &contact, 1, &["mac"]);
+    let state = permissions::sample(&v, &contact, 2, &["mac"]);
     let msg = v["message"].as_str().unwrap().as_bytes();
     let header = bytes(&v["detached"]);
     let check = |body: &[u8], permitted| {
@@ -795,7 +798,7 @@ fn signed_length_digest_eof_and_final_authority_all_gate_release() {
 fn signed_archive_checks_the_private_header_in_the_first_authenticated_chunk() {
     let v = fixtures();
     let contact = bytes(&v["contact"]);
-    let live = permissions::sample(&v, &contact, 1, &["mac"]);
+    let live = permissions::sample(&v, &contact, 2, &["mac"]);
     let withdrawn = permissions::sample(&v, &contact, 1, &["withdrawMac", "mac"]);
     let binding = [77; 48];
     let msg = vec![7; CHUNK + 1];

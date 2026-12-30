@@ -14,28 +14,28 @@ This design borrows the [OpenPGP distinction between certification and introduce
 
 ## Private opening
 
-Use [I2 binary conventions](history.md#binary-conventions). Issuer and subject are distinct I2 owners. `s(x)` is one length octet followed by exact lowercase ASCII. Each scope and handle is 1–64 bytes of `a-z`, digits or interior hyphens, beginning and ending with a letter or digit. No display-name normalization or hierarchical scope matching. Compare bytes exactly. Treat these as opaque labels meaningful in the issuer's namespace. Never interpret them as URLs, account names or application commands.
+Use [I3 binary conventions](history.md#binary-conventions). Issuer and subject are distinct I3 owners. `s(x)` is one length octet followed by exact lowercase ASCII. Each scope and handle is 1–64 bytes of `a-z`, digits or interior hyphens, beginning and ending with a letter or digit. No display-name normalization or hierarchical scope matching. Compare bytes exactly. Treat these as opaque labels meaningful in the issuer's namespace. Never interpret them as URLs, account names or application commands.
 
 ```
 opening = salt[32] || subjectI[48] || u64(subjectSequence) || subjectHead[48]
           || s(scope) || s(handle)
-T       = H(D("introduction") || issuerI[48] || 02 || opening)
+T       = H(D("introduction") || issuerI[48] || 03 || opening)
 ```
 
 Generate a fresh random salt per introduction. Bound the opening to 140–266 bytes. Alice writes a single Introduce (`09`) with T in her [owner journal](devices.md#one-writer). Her contact file discloses activity and a commitment. Send the exact opening, current issuer bundle and subject bundle privately as three selected objects. For a single portable object use the following canonical binary framing.
 
 ```
-introduction = 02 || u32(issuerBytes) || issuerBundle ||
+introduction = 03 || u32(issuerBytes) || issuerBundle ||
                     u32(subjectBytes) || subjectBundle || u16(openingBytes) || opening
 ```
 
-Require each [contact bound](history.md#contact-exchange), the opening bound and exact EOF. At most 7,100,407 bytes. Include no device or Archive evidence for either person. An envelope needs no additional signature. Its outer lengths and version are routing hints. Never fetch an implicit dependency. A recipient can forward the opening. Transport privacy is a separate responsibility. The public history cannot hide event counts or the link between an introduction and withdrawal. Keep contact labels, reliance choices and lists of readers off the chain.
+Require each [contact bound](history.md#contact-exchange), the opening bound and exact EOF. At most 7,952,375 bytes. Retain both complete signed snapshots in their histories. Include no private device or Archive evidence for either person. An envelope needs no additional signature. Its outer lengths and version are routing hints. Never fetch an implicit dependency. A recipient can forward the opening. Transport privacy is a separate responsibility. The public history cannot hide event counts or the link between an introduction and withdrawal. Keep contact labels, reliance choices and lists of readers off the chain.
 
 ## Bob's decision
 
 1. Validate framing and both histories privately. Compute T over the **opaque bytes**. Require the matching Introduce in the verified issuer prefix before reading any opening field. Parse exactly, compare the expected subjects, require distinct owners, an existing nonzero subject sequence and the exact authenticated subject head at that position. Check both pinned public keys where known. A site commitment can never satisfy this test.
 2. Apply [prefix comparison](history.md#comparing-checkpoints) for both owners against what Bob already knows. Do not let a stale export reverse a withdrawal, retirement, conflict or local block. Preserve valid later closures even when reliance is denied. Reject a malformed composite as a unit. Independently received valid bundles always remain usable for withdrawals.
-3. Keep the signed statement as evidence of the **exact prefix only**. Show both observed heads, the certified checkpoint and the latest known withdrawal status. An extension can preserve evidence of Carol's owner at that earlier point. It cannot make Alice's assertion cover any device, Archive key, changed label, history fork or replacement identity. Without reliable signing time there is no proof of when Alice checked.
+3. Keep the signed statement as evidence of the **exact prefix only**. Apply all verified registry updates independently. Show both observed heads, the certified checkpoint and the latest known withdrawal status. An extension can preserve evidence of Carol's owner at that earlier point. It cannot make Alice's assertion cover any device, Archive key, changed label, history fork or replacement identity. Without reliable signing time there is no proof of when Alice checked.
 4. For the label “introduced”, require live, undisputed histories, active T, a directly compared issuer, a local explicit trust entry matching the exact issuer key and scope, and the exact requested handle. Never treat an introduced issuer as directly compared. If two owners claim the same handle, show the separate bindings and require review. Never pick by popularity, recency or path count.
 5. Bob can review a document with this qualified attribution. Keep signature validity and the signer's grant status separate. No introduction can pin a contact automatically, grant issuer authority, approve a device, choose an Archive recipient, admit a member, authorize a direct chat, change an administrator or repair ownership. Require the ordinary decision for each. A later direct comparison is independent evidence.
 

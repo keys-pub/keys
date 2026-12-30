@@ -63,7 +63,7 @@ pub(super) fn valid_roster(roster: &[Endpoint]) -> bool {
 pub(super) fn examples(v: &Value) -> [Endpoint; 4] {
     let make = |user: &str, name: &str| {
         let raw = bytes(&v[user]);
-        let authority = sample(v, &raw, 1, &[name]);
+        let authority = sample(v, &raw, if user == "contact" { 2 } else { 1 }, &[name]);
         let grant = reference(v, name);
         assert!(authority.signer(&grant, CHAT).is_some());
         endpoint(&authority, grant)
@@ -90,7 +90,7 @@ fn seven_independent_44_leaves_certified_by_65_signers() {
     let ab = bytes(&v["contact"]);
     let bb = bytes(&v["bob"]);
     let cb = bytes(&v["carol"]);
-    let a = sample(&v, &ab, 1, &["mac", "phone"]);
+    let a = sample(&v, &ab, 2, &["mac", "phone"]);
     let b = sample(&v, &bb, 1, &["bob"]);
     let c = sample(&v, &cb, 1, &["tablet"]);
     let mut keys = BTreeSet::new();
@@ -131,11 +131,11 @@ fn a_withdrawal_stops_only_its_device_in_all_chats() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
     let [mac, phone, _, _] = examples(&v);
-    let before = sample(&v, &raw, 1, &["mac", "phone"]);
-    let after = sample(&v, &raw, 1, &["phone", "mac", "withdrawMac"]);
+    let before = sample(&v, &raw, 2, &["mac", "phone"]);
+    let after = sample(&v, &raw, 2, &["phone", "mac", "withdrawMac"]);
     // This owner has an unchanged public contact. The withdrawal is private.
     assert_eq!(before.contact.pin, after.contact.pin);
-    let unshared = sample(&v, &raw, 1, &["phone"]);
+    let unshared = sample(&v, &raw, 2, &["phone"]);
     assert!(!credential(
         &unshared,
         mac,
@@ -155,7 +155,20 @@ fn a_withdrawal_stops_only_its_device_in_all_chats() {
             &bytes(&v["credentials"][i])
         ));
     }
-    let retired = sample(&v, &raw, 4, &["phone"]);
+    // The same decisions must follow from the public extension alone.
+    // No private notice or refreshed certificate crosses this boundary.
+    let mut current = before;
+    current.update(history::alice(&raw, 4)).unwrap();
+    assert!(!credential(&current, mac, &mac_key, &cc));
+    for i in [2, 4] {
+        assert!(credential(
+            &current,
+            phone,
+            &leaf(64 + i as u8),
+            &bytes(&v["credentials"][i])
+        ));
+    }
+    let retired = sample(&v, &raw, 5, &["phone"]);
     assert!(!credential(
         &retired,
         phone,
@@ -169,7 +182,7 @@ fn owners_and_document_only_grants_cannot_certify_a_leaf() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
     let key = leaf(90);
-    let state = sample(&v, &raw, 1, &["replacement"]);
+    let state = sample(&v, &raw, 4, &["replacement"]);
     for (grant, seed) in [
         (state.contact.heads[0], 1),
         (reference(&v, "replacement"), 21),
@@ -180,7 +193,7 @@ fn owners_and_document_only_grants_cannot_certify_a_leaf() {
             "mls-leaf",
             &[
                 signer_id(&signing(seed)).0.as_slice(),
-                &[C2, I2],
+                &[C2, I3],
                 &e.encode(),
                 &hash(&key),
             ]
@@ -204,8 +217,8 @@ fn approval_is_bound_to_group_owner_exact_key_and_grant() {
             && h.contact.owner == signing(1).encode().as_slice()
             && h.signer(&e.grant, CHAT) == Some(key.as_slice())
     };
-    let known = sample(&v, &raw, 1, &["mac"]);
-    let extended = sample(&v, &raw, 2, &["mac", "phone"]);
+    let known = sample(&v, &raw, 2, &["mac"]);
+    let extended = sample(&v, &raw, 3, &["mac", "phone"]);
     assert!(approved(group, &known, mac));
     assert!(approved(group, &extended, mac));
     assert!(!approved(group, &extended, phone));
@@ -234,7 +247,7 @@ impl Policy {
         }
         Some(
             [
-                &[C2, I2, self.initial][..],
+                &[C2, I3, self.initial][..],
                 &self.random,
                 &[self.admins.len() as u8],
                 &self.admins.concat(),

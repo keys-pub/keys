@@ -83,7 +83,7 @@ fn joint_replacement(interrupted: bool) {
     let [a, b, c] = &all;
     let p = &a.provider;
     let policy = cat(&[
-        &[2, 2, 1],
+        &[2, 3, 1],
         &p.rand().random_vec(32).unwrap(),
         &[1],
         &a.e[..48],
@@ -248,7 +248,7 @@ fn form_direct(all: &[Enrollee]) -> (MlsGroup, MlsGroup, Vec<u8>) {
     let (a, b) = (&all[0], &all[1]);
     let p = &a.provider;
     let policy = cat(&[
-        &[2, 2, 0],
+        &[2, 3, 0],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         &a.e[..48],
@@ -382,7 +382,7 @@ fn interrupted_staging_is_distinct_from_a_completed_join() {
     let p = &a.provider;
     let q = &b.provider;
     let policy = cat(&[
-        &[2, 2, 0],
+        &[2, 3, 0],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         &a.e[..48],
@@ -468,7 +468,7 @@ fn offline_incumbent_crosses_an_admission() {
         let [a, b, c] = &all;
         let p = &a.provider;
         let policy = cat(&[
-            &[2, 2, 1],
+            &[2, 3, 1],
             &p.rand().random_vec(32).unwrap(),
             &[1],
             &a.e[..48],
@@ -613,7 +613,7 @@ fn direct_lost_device_returns_by_admission() {
     let mut admins = [&a.e[..48], &b.e[..48]];
     admins.sort();
     let policy = cat(&[
-        &[2, 2, 0],
+        &[2, 3, 0],
         &p.rand().random_vec(32).unwrap(),
         &[2],
         admins[0],
@@ -689,5 +689,5 @@ fn direct_lost_device_returns_by_admission() {
         .create_message(q, &new_b.leaf.signer(q.crypto()), &txt)
         .unwrap();
     deliver(p, &mut ag, &reply, &txt);
-    println!("Direct loss. One public record, private withdrawal, 2 leaves -> Prune to 1 -> Admit to 2, same owner and group ID, fresh grant, messages in both directions");
+    println!("Direct loss. Registry replacement, no private withdrawal, 2 leaves -> Prune to 1 -> Admit to 2, same owner and group ID, fresh grant, messages in both directions");
 }

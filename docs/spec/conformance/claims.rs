@@ -42,15 +42,15 @@ fn with_full<T>(text: &str, inspect: impl FnOnce(&History) -> Option<T>) -> Opti
 
 #[test]
 fn full_contact_contains_only_the_owner_and_public_history() {
-    assert_eq!((MIN_FULL, MAX_FULL), (7249, 4733445));
+    assert_eq!((MIN_FULL, MAX_FULL), (7804, 5301424));
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
     let first = full(&bundle[..CREATED_END]);
     let second = full(&bundle[..history::ENDS[1]]);
-    assert_eq!(second.len(), 11869);
+    assert_eq!(second.len(), 12979);
     assert_eq!(first[..88], second[..88]);
     assert_ne!(first, second);
-    for n in 1..=4 {
+    for n in 1..=5 {
         let text = full(&bundle[..history::ENDS[n - 1]]);
         assert_eq!(first[..88], text[..88]);
         with_full(&text, |h| {
@@ -315,7 +315,7 @@ fn snippet(id: u64, before: &Value, after: &Value) -> Option<Site> {
 }
 
 // Seven public events, independent of the owner's private permissions.
-pub(super) const ENDS: [usize; 7] = [5418, 8883, 12348, 15813, 19278, 22743, 26160];
+pub(super) const ENDS: [usize; 7] = [5834, 9715, 13596, 17477, 21358, 25239, 29072];
 
 fn examples() -> (Vec<u8>, [Vec<u8>; 4]) {
     let v = fixtures();
@@ -330,14 +330,14 @@ const USER: u64 = 9_007_199_254_740_993;
 const GIST: &str = "abababababababababababababababab";
 
 #[test]
-fn private_grants_and_withdrawals_never_change_a_contact_or_site_post() {
+fn a_registry_change_advances_the_contact_without_reposting_a_claim() {
     use permissions::{statement, Authority, CHAT, DOCUMENT};
     let (bundle, openings) = examples();
     let public = &bundle[..ENDS[3]];
-    let mut state = Authority::new(replay(public).unwrap());
     let original = post(public, &openings[0]);
-    let pin = state.contact.pin;
-    let grant = statement(40, 1, &[&[3][..], signing(43).encode().as_slice()].concat());
+    let key = signing(43).encode();
+    let secret = [72; 48];
+    let grant = statement(40, 1, &[&[3][..], key.as_slice(), &secret].concat());
     let id = hash(&input("grant", &grant[..grant.len() - SIG]));
     let archive = statement(
         40,
@@ -349,44 +349,50 @@ fn private_grants_and_withdrawals_never_change_a_contact_or_site_post() {
         ]
         .concat(),
     );
-    let recipient = hash(&input("grant", &archive[..archive.len() - SIG]));
-    assert_eq!(state.signer(&id, CHAT), None);
-    for (step, frame) in [
-        grant,
-        archive,
-        statement(40, 3, &id),
-        statement(40, 3, &recipient),
-    ]
-    .iter()
-    .enumerate()
-    {
-        state.import(frame).unwrap();
-        assert_eq!(state.signer(&id, CHAT).is_some(), step < 2);
-        assert_eq!(state.a2(&recipient).is_some(), step == 1);
+    let added = history::with_devices(public, 40, 11, &[], &[(id, secret)]);
+    let removed = history::issue(&added, 40, 11, &[]);
+    let mut state = Authority::new(replay(public).unwrap());
+    for f in [&grant, &archive] {
+        state.import(f).unwrap();
+        assert!(replay(&append(public, f)).is_none());
+    }
+    let j = hash(&input("grant", &archive[..archive.len() - SIG]));
+    for (bytes, active) in [
+        (public, false),
+        (added.as_slice(), true),
+        (removed.as_slice(), false),
+    ] {
+        state.update(replay(bytes).unwrap()).unwrap();
+        assert_eq!(state.signer(&id, CHAT).is_some(), active);
+        assert_eq!(state.a2(&j).is_some(), active);
         assert_eq!(
             state.signer(&state.contact.heads[0], DOCUMENT),
             Some(state.contact.owner)
         );
-        assert_eq!(state.contact.pin, pin);
-        assert_eq!(state.contact.bundle, public);
-        assert_eq!(post(state.contact.bundle, &openings[0]), original);
-        // A fresh reader of a public post alone has no device authority.
-        assert_eq!(check(&original, None, None), Some((Status::Active, None)));
-        assert!(Authority::new(replay(public).unwrap())
+        assert_eq!(
+            check(&original, Some(&state.contact), None),
+            Some((Status::Active, None))
+        );
+        assert!(Authority::new(replay(bytes).unwrap())
             .signer(&id, CHAT)
             .is_none());
-        assert!(replay(&append(public, frame)).is_none());
+        for private in [key.as_slice(), &secret, &id] {
+            assert!(!bytes.windows(private.len()).any(|w| w == private));
+        }
     }
+    state.update(replay(public).unwrap()).unwrap();
+    assert_eq!(state.contact.bundle, removed);
+    assert_eq!(post(public, &openings[0]), original);
 }
 
 #[test]
 fn github_matches_the_specific_account_and_post() {
     let (bundle, openings) = examples();
     let text = post(&bundle[..ENDS[1]], &openings[0]);
-    assert_eq!(text.len(), 11994);
+    assert_eq!(text.len(), 13104);
     assert_eq!(
         URL.encode(commitment(&identity_id(&signing(40)).0, &openings[0])),
-        "LmQFPWo0PLfUNewbsd0KZR6BQZr61d1JiM6zn12EerPZoi5dx0Zd72ohymlQ475N"
+        "7wAWCc4VqO_7q4rc_Pa6CUj0sLaQb-icEw7lQCWRWn00Ncw_iVnXcPt6sTILBgK-"
     );
     let data = json!({
         "id":GIST,"public":true,"owner":{"type":"User","login":"Alice","id":USER},
@@ -511,17 +517,7 @@ fn a_valid_owner_signature_still_requires_a_valid_claim_transition() {
     let c = commitment(&identity_id(&signing(40)).0, &openings[0]);
     let issue = |step: usize, op: u8, arg: &[u8]| {
         let base = &bundle[..ENDS[step - 1]];
-        let pin = replay(base).unwrap().pin;
-        let p = [
-            pin.id.as_slice(),
-            &[I2],
-            &(pin.sequence + 1).to_be_bytes(),
-            &pin.head,
-            &[op],
-            arg,
-        ]
-        .concat();
-        append(base, &sign_test(40, "history", &p))
+        history::issue(base, 40, op, arg)
     };
     for (step, op) in [(1, 5), (2, 4), (5, 5), (5, 4), (7, 4)] {
         assert!(replay(&issue(step, op, &c)).is_none());
@@ -648,12 +644,12 @@ fn published(line: &str) -> Value {
 }
 
 #[test]
-fn one_gist_covers_the_largest_possible_claim_in_five_files() {
-    assert_eq!(text_size(CREATED_END + 214 * 3465), 995929);
-    assert_eq!(text_size(CREATED_END + 215 * 3465), 1000549);
+fn one_gist_covers_the_largest_possible_claim_in_six_files() {
+    assert_eq!(text_size(CREATED_END + 191 * 3881), 996165);
+    assert_eq!(text_size(CREATED_END + 192 * 3881), 1001340);
     let upper = MARKER.len() + MAX_FULL + 1 + (4 * MAX_OPENING).div_ceil(3);
     assert!(upper + 2 <= MAX_POST);
-    assert_eq!(upper.div_ceil(PART), 5);
+    assert_eq!(upper.div_ceil(PART), 6);
     for len in [PART - 1, PART, PART + 1, PART * 2, upper] {
         let line = "A".repeat(len);
         let data = published(&line);
@@ -690,16 +686,17 @@ fn multipart_never_accepts_a_partial_gist_or_requests_another_url() {
     assert!(gist(GIST, &data).is_none());
 }
 
-// Build a real sequence-216 signed history in one pass.
+// Build a real sequence-193 signed history in one pass.
 #[test]
 fn long_gist_verifies_offline_and_a_later_withdrawal_wins() {
     let (bundle, openings) = examples();
     let mut contact = bundle[..ENDS[1]].to_vec();
     let pin = replay(&contact).unwrap().pin;
     let mut head = pin.head;
-    for n in 3..=216u64 {
+    for n in 3..=193u64 {
         let c = hash(&n.to_be_bytes());
-        let p = [pin.id.as_slice(), &[I2], &n.to_be_bytes(), &head, &[4], &c].concat();
+        let mut p = [pin.id.as_slice(), &[I3], &n.to_be_bytes(), &head, &[4], &c].concat();
+        p.extend(registry::build(&p[..registry::CONTEXT], &[]).unwrap());
         let frame = sign_test(40, "history", &p);
         contact.extend_from_slice(&(frame.len() as u16).to_be_bytes());
         contact.extend_from_slice(&frame);

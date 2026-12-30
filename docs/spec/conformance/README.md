@@ -12,7 +12,7 @@ cargo test --locked --manifest-path docs/spec/conformance/Cargo.toml
 
 The [Rust reader](vectors.rs) derives the expected public keys and checks the [saved examples](vectors.json) offline. No Swift toolchain, service, hardware authenticator or account is required to check the committed vectors.
 
-To produce independent bytes on macOS use Swift with the macOS 26 SDK or newer and [OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-genpkey/#ml-dsa-key-generation-options) on PATH. The [Swift generator](fixtures.swift) uses OpenSSL for ML-DSA-65 signing and ML-DSA-44 leaf public keys, checking the exact [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html#section-4) public-key wrappers. CryptoKit handles SHA-384, X-Wing HPKE and ChaCha20-Poly1305. Only the artificial seeds below may be passed on the command line. Generate a second set in a private temporary directory.
+To produce independent bytes on macOS use Swift with the macOS 26 SDK or newer and [OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-genpkey/#ml-dsa-key-generation-options) on PATH. The [Swift generator](fixtures.swift) uses OpenSSL for ML-DSA-65 signing and ML-DSA-44 leaf public keys, checking the exact [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html#section-4) public-key wrappers. CryptoKit handles SHA-384, HMAC-SHA-384, X-Wing HPKE and ChaCha20-Poly1305. Only the artificial seeds below may be passed on the command line. Generate a second set in a private temporary directory.
 
 ```sh
 cd docs/spec/conformance
@@ -24,46 +24,51 @@ swift fixtures.swift > "$tmp/vectors.json" &&
 
 Signatures, encapsulations, attachment keys and ciphertexts vary. IDs, event **prefixes**, grant references, commitments and group IDs are stable for these inputs. The JSON transport uses padded standard Base64 except the literal UTF-8 `message`. The protocol uses [canonical binary and specific text encodings](../history.md#binary-conventions). Do not hash parsed JSON.
 
-The [writer tests](writer.rs) exercise both ML-DSA parameter sets with an instrumented source of OS randomness, require a new 32-byte request per signature and inject failure. They model a protected current record before and after both public and private withdrawals, including different protected revisions with identical public bytes. The model assumes exclusive custody and durable compare-and-set. It cannot establish those properties for a real device. Test-only seed and signing helpers elsewhere create fixtures. They are outside the [provider qualification procedure](../history.md#signing-provider-contract).
+The [writer tests](writer.rs) exercise both ML-DSA parameter sets with an instrumented source of OS randomness, require a new 32-byte request per signature and inject failure. They model a protected current record before and after both public and private withdrawals, preserving every surviving grant through an interrupted registry replacement, including different protected revisions with identical public bytes. The model assumes exclusive custody and durable compare-and-set. It cannot establish those properties for a real device. Test-only seed and signing helpers elsewhere create fixtures. They are outside the [provider qualification procedure](../history.md#signing-provider-contract).
 
 ## Start with one signature
 
-Use the first **5,418 decoded bytes** of `contact`. Read the 48-byte identity, I2 and 1,952-byte raw owner key. The u16 length at offset 2,001 is 3,415. Verify the next 106 bytes under the history domain with the final 3,309 signature bytes. Only then inspect sequence 1, predecessor equal to I and empty Create. The Create head authorizes direct signing.
+Use the first **5,834 decoded bytes** of `contact`. Read the 48-byte identity, I3 and 1,952-byte raw owner key. The u16 length at offset 2,001 is 3,831. Verify the next 522 bytes under the history domain with the final 3,309 signature bytes. Only then inspect sequence 1, predecessor equal to I and Create with empty argument and 416 bytes of padding and nonce. The Create head authorizes direct signing.
 
 ```
 Owner ID
-keys12dryanzatp3p4praw92azn6ks6dpchrzzlx3fmt7em42gkngpszaauj2xykgxzl6z8r0eexft3z55gzsm6x
+keys1e23c6zv6vpme3gmrk67j9rmqel66vgtrck5cxphdv09nuf00l5hkaa7jyr2xqsdrxla5hz7rz5l0jknp3nn
 
 Create head (unpadded Base64url)
-1MWnKEPDykpg1G-VFtRVRC4KCc7STZQwrYaIh5ZTIoSsG93Uz76UKA9BsN2xm6GE
+MNQJJRri5DI9ykdYoEBtnky4qe3elWVgiKtPUanAeGHbNQ0wsnLxMZn6H8-pLI8-
 ```
 
-Verify `firstSignature` against `Hello, Keys!` followed by one LF, 13 bytes. The [S3 document header](../messages.md#signed-content) is 5,512 bytes, 2,203 signed prefix bytes followed by the signature. It must name G₀. `detached` signs the same bytes with the Mac. Require its private certificate for attribution. Withdrawing the Mac ends only that signer’s authority. Owner signing remains valid through enrollment and withdrawal until retirement. Neither signature proves time.
+Verify `firstSignature` against `Hello, Keys!` followed by one LF, 13 bytes. The [S3 document header](../messages.md#signed-content) is 5,512 bytes, 2,203 signed prefix bytes followed by the signature. It must name G₀. `detached` signs the same bytes with the Mac. For current attribution require its private certificate and continuous registration at sequence 2 or 3. Withdrawing the Mac ends only that signer’s authority. Owner signing remains valid through enrollment and withdrawal until retirement. Neither signature proves time.
 
 ## Alice's public and private records
 
 Every test seed repeats one **decimal** byte 32 times. Decode `contact` once and slice at these exclusive byte offsets. Verify each prefix, then try reconstructing it from every earlier checked prefix plus the original missing records.
 
-| Sequence | End | Public event |
-| ---: | ---: | --- |
-| 1 | 5,418 | Create, owner seed 1 |
-| 2 | 8,883 | Introduce Carol at her Create, salt 44, scope `orchard`, handle `carol` |
-| 3 | 12,348 | WithdrawIntroduction |
-| 4 | 15,765 | Retire |
+| Sequence | End | Public event | Privately known active devices in this fixture |
+| ---: | ---: | --- | --- |
+| 1 | 5,834 | Create, owner seed 1 | None |
+| 2 | 9,715 | Introduce Carol at her Create, salt 44, scope `orchard`, handle `carol` | Mac and phone |
+| 3 | 13,596 | WithdrawIntroduction | Mac and phone |
+| 4 | 17,429 | Update | Phone and replacement |
+| 5 | 21,262 | Retire | None |
 
-The separate `permissions` dictionary is a fixture container. No field of it is serialized into a public contact. Use each value as one independent signed frame, in any order, against its own verified owner. Recompute references over `D("grant") || P` after verification.
+**Fixture entropy only.** The Swift generator uses `H(D("example-secret") || seed(n))` for V, with n = 101–105 for Mac, phone, Bob, tablet and replacement. For a reproducible snapshot take the first 32 bytes of `H(D("example-nonce") || context)` as N. Fill the remaining positions i from the active count through 7 with `H(D("example-padding") || context || N || u64(i))`, then sort all eight values. These predictable inputs expose the test roster. Never use them outside these examples. Production requires independent random values.
+
+The [registry tests](registry_tests.rs) check the [slot calculation](registry.rs) against these independent Swift bytes. Exercise zero through eight grants, reject a ninth, repeated secrets, RNG failure, unordered, duplicated and reused values, altered contexts, wrong selectors, skipped updates and a reappearing grant. Check removal with no private withdrawal, first presentation after loss, inactive grants before registration and the eight-update writer reserve. These checks establish encoding and state behavior, not a proof of privacy.
+
+The separate `permissions` dictionary is a fixture container. Only freshly computed tags for active devices enter public snapshots. Use each value as one independent signed frame, in any order, against its own verified owner. Recompute references over `D("grant") || P` after verification.
 
 | Private example | Expected result before retirement |
 | --- | --- |
-| `mac`, `phone` | 5,312 bytes each. Seed 4 has document and chat rights. Seed 19 has chat only. `proof` and `pair` use challenge 3 at public sequence 1. |
+| `mac`, `phone` | 5,360 bytes each. Seed 4 has document and chat rights. Seed 19 has chat only. `proof` and `pair` use challenge 3 at public sequence 1. |
 | `linked`, `recovery` | 4,624 bytes each. Archive 5 needs the Mac certificate. Archive 20 has separate custody G₀. |
 | `withdrawMac` | 3,407 bytes. Close the Mac and 5 in all six arrival orders. The phone and 20 survive. |
 | `replacement`, `withdrawRecovery` | Seed 21 has document rights only. Withdrawal of 20 never affects a signer. |
-| `bob`, `bobArchive`, `tablet` | Bob's signer 17, its linked Archive 18 and Carol's chat-only signer 31. Each owner's public bundle is still 5,418 bytes. |
+| `bob`, `bobArchive`, `tablet` | Bob's signer 17, its linked Archive 18 and Carol's chat-only signer 31. Each owner's 5,834-byte Create contains one pre-paired device. |
 
-[Private evidence](permissions.rs) and [device tests](devices.rs) cover verification before decoding, exact roles, overlapping keys, conflicting issuance, incomplete disclosure, protected revision changes, capacity, key loss and retirement. Equal public contacts can accompany different private evidence. [Introduction checks](introductions.rs) authenticate the 150-byte opening before parsing. The 14,462-byte packet contains issuer sequence 2 and subject sequence 1. Test scope, substitution, second-hop trust, stale evidence and role confusion.
+[Private evidence](permissions.rs) and [device tests](devices.rs) cover verification before decoding, exact roles, overlapping keys, conflicting issuance, incomplete disclosure, protected revision changes, capacity, key loss and retirement. Equal public contacts can accompany different private evidence. Charge each new grant for the full verified history, then charge only the intervening snapshots per known grant. A budget failure must hold affected work. [Introduction checks](introductions.rs) authenticate the 150-byte opening before parsing. The 15,710-byte packet contains issuer sequence 2 and subject sequence 1. Test scope, substitution, second-hop trust, stale evidence and role confusion.
 
-A separate `claims` contact uses seed 40. Three synthetic openings use salts 45–47 for a GitHub Gist, GitLab user snippet and HTTPS host. Withdraw the Gist commitment, publish another with salt 48 and retire. [Offline adapter checks](claims.rs) include a numeric user ID above 2⁵³, account substitution, a changed host, missing metadata, truncation, replay and malformed input. Claims and introductions share one typed issue and withdrawal record. A separate test creates a real 216-entry signed history, reassembles two named files, checks the proof offline and imports a later withdrawal. It tests duplicate filenames, unordered object entries, swapped content, missing pieces, changed sizes, the five-file bound and truncation. Check that issuing and withdrawing a private permission leaves the public post identical. API responses are synthetic. No post was sent.
+A separate `claims` contact uses seed 40. Three synthetic openings use salts 45–47 for a GitHub Gist, GitLab user snippet and HTTPS host. Withdraw the Gist commitment, publish another with salt 48 and retire. [Offline adapter checks](claims.rs) include a numeric user ID above 2⁵³, account substitution, a changed host, missing metadata, truncation, replay and malformed input. Claims and introductions share one typed issue and withdrawal record. A separate test creates a real 193-entry signed history, reassembles two named files, checks the proof offline and imports a later withdrawal. It tests duplicate filenames, unordered object entries, swapped content, missing pieces, changed sizes, the six-file bound and truncation. Check that an existing public post still verifies against the newer contact after enrollment and removal. API responses are synthetic. No post was sent.
 
 ## Conversations
 
@@ -85,7 +90,7 @@ Bob has owner 14, device 17 and device-bound Archive recipient 18. Carol has own
 
 ### Private MLS handshakes
 
-A separate [Rust test crate](mls/handshakes.rs) uses OpenMLS 0.10.0 and its libcrux provider 0.5.0. It generates throwaway keys for the experimental suite `0x0020` with ML-DSA-44 leaves and ML-DSA-65 device attestations. Use the release build to exercise the large group. Run all 20 tests serially with an uninterrupted clock. Six use real expiry and are skipped by a default Cargo run.
+A separate [Rust test crate](mls/handshakes.rs) uses OpenMLS 0.10.0 and its libcrux provider 0.5.0. It generates throwaway keys for the experimental suite `0x0020` with ML-DSA-44 leaves and ML-DSA-65 device attestations. Verify signed Create and Update snapshots, device grants and their tag checks with the provider and the shared registry helper. The parent tests cover full public replay. Use the release build to exercise the large group. Run all 20 tests serially with an uninterrupted clock. Six use real expiry and are skipped by a default Cargo run.
 
 ```sh
 cargo test --release --locked --manifest-path docs/spec/conformance/mls/Cargo.toml -- --include-ignored --test-threads=1 --nocapture
@@ -98,7 +103,7 @@ cargo test --release --locked --manifest-path docs/spec/conformance/mls/Cargo.to
 5. **Two missed Welcomes.** Wait for both first packages to expire. Neither singleton can clear the tree check. Replace both in one Commit, verify each new binding, deliver individual Welcome slots and exchange content.
 6. **Expansion and decline.** With an Add queued, test both a path-only Refresh with no Welcome and the exact two-owner expansion with only the approved reference. Check the kind and the resulting recipients.
 7. **Interrupted join.** Abandon a staged Welcome before installation. Check that the store has no group and a repeated Welcome cannot find the consumed package. This documents why the transaction must begin before staging.
-8. **Lost device.** Check a direct Prune down to one leaf, a private withdrawal and new certificate signed by the same independent owner, a deliberate admission under the same ID and new traffic both ways.
+8. **Lost device.** Check a direct Prune down to one leaf, a registry replacement and new certificate signed by the same independent owner, a deliberate admission under the same ID and new traffic both ways.
 
 9. **Delivery and recovery.** The [delivery trials](mls/delivery.rs) stage competing Refreshes and select one, compare generations 128 and 129 after reload, let a newer observer sponsor from an agreed shared point, and check both a signed two-owner expulsion and one Prune with two independently withdrawn targets on both remaining devices. Two other runs interrupt replacement after consumption, first for a prior member and then for only the unfinished member of a joint batch. Fresh approved replacements restore traffic under the existing group ID.
 10. **One Acceptance.** Carry both direct formation and replacement responses over a separate healthy MLS conversation. Use different leaves across conversations. The [same reader](sync.rs) extracts the nonce and one raw package. Verify the package with OpenMLS, compare the full signed offer binding, install the corresponding changes and exchange a new message. In the conformance run each 12,226-byte package used a 12,292-byte application frame.
@@ -121,7 +126,7 @@ The [D2 model](delivery.rs) exercises the [admission exchange](../delivery.md#ex
 | `ready` | 82 bytes. `02 01`, the exact ticket, then `H(D("ready") \|\| request[0:130])`. Accept only on the issuing channel. |
 | `attachment` | Inside MLS, the original length is 13. One chunk tag makes 29. The last 48 descriptor bytes match the request commitment. |
 
-In the direct document test the signed request covers the entire 5,525-byte object. The request and S3 occupy 8,951 bytes before Ready. Only 13 original bytes follow. Verify the route and the independently approved signer. A withdrawn permission leaves the public contact byte-for-byte identical and denies the delegated operation even after capacity was granted.
+In the direct document test the signed request covers the entire 5,525-byte object. The request and S3 occupy 8,951 bytes before Ready. Only 13 original bytes follow. Verify the route and the independently approved signer. Exercise both private withdrawal with an unchanged contact and public registry removal without a private notice after capacity was granted. Both deny further delegated release.
 
 The model charges work before cryptography, handles competing reservations, spends challenges once, rejects early data and checks exact EOF, deadlines, dependency revisions, session, authority and the application decision at release. The [contact reader](history.rs) also meters each signature and stops at the first rejected event. The [file reader](vectors.rs) tests refusing a signed header without reading M and stopping after the first authenticated Archive chunk. These are in-memory checks. They do not exercise a real network, authentication stack, storage allocator, clock or proxy. The [deployment tests](../delivery.md#transport-and-limits-of-protection) remain required.
 

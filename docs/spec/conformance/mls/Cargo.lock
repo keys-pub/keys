@@ -933,11 +933,14 @@ dependencies = [
 name = "keys-mls-checks"
 version = "0.0.0"
 dependencies = [
+ "getrandom",
+ "hmac",
  "openmls",
  "openmls_basic_credential",
  "openmls_libcrux_crypto",
  "openmls_traits",
  "sha2",
+ "subtle",
 ]
 
 [[package]]
