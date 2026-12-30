@@ -208,6 +208,7 @@ impl Policy {
 #[derive(Clone)]
 struct Offer {
     intent: u8,
+    result_kind: u8,
     nonce: [u8; 32],
     policy: Policy,
     epoch: u64,
@@ -230,6 +231,7 @@ impl Offer {
             &policy,
             &self.epoch.to_be_bytes(),
             &self.transcript,
+            &[self.result_kind],
             &self.initiator.encode(),
             &self.committer.encode(),
             &self.target.encode(),
@@ -256,6 +258,7 @@ impl Offer {
         if !valid_roster(parents)
             || kind > 1
             || self.policy.initial > kind
+            || self.result_kind != if self.intent == 4 { 1 } else { kind }
             || !parents.contains(&author)
             || !parents.contains(&self.initiator)
             || parents.contains(&target)
@@ -318,10 +321,11 @@ fn offers(v: &Value) -> Vec<(Offer, Vec<Endpoint>)> {
         random: [24; 32],
         admins,
     };
-    let item = |intent, n, policy, epoch, author, by, target, roster, parents| {
+    let item = |intent, n, policy: Policy, epoch, author, by, target, roster, parents| {
         (
             Offer {
                 intent,
+                result_kind: if intent == 4 { 1 } else { policy.initial },
                 nonce: [n; 32],
                 policy,
                 epoch,
@@ -379,6 +383,10 @@ fn swift_invitations_bind_every_endpoint_and_the_exact_parent() {
         let kind = o.policy.initial;
         assert!(o.valid(&parents, kind, &expected));
         for mut changed in [
+            Offer {
+                result_kind: o.result_kind ^ 1,
+                ..o.clone()
+            },
             Offer {
                 nonce: [1; 32],
                 ..o.clone()
@@ -619,4 +627,18 @@ fn one_text_frame_works_across_the_join_boundary() {
     let frame = bytes(&v["text"]);
     assert_eq!(frame.len(), 47);
     assert_eq!(frame, [&[C2, 1][..], &[76; 32], b"Hello, group!"].concat());
+}
+
+#[test]
+fn another_device_after_expansion_must_consent_to_group_kind() {
+    let (mut offer, parents) = offers(&fixtures()).remove(1);
+    let binding = offer.binding().unwrap();
+    assert!(offer.valid(&parents, 0, &binding));
+    // The original two owners remain after another person leaves a group.
+    assert!(!offer.valid(&parents, 1, &binding));
+    offer.result_kind = 1;
+    assert!(!offer.valid(&parents, 1, &binding));
+    let fresh = offer.binding().unwrap();
+    assert!(offer.valid(&parents, 1, &fresh));
+    assert!(!offer.valid(&parents, 0, &fresh));
 }

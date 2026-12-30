@@ -35,6 +35,8 @@ Suppose Alice has the same two devices in both an existing direct chat and a gro
 
 Losing the owner is different. If the owner secret could have been copied or two authenticated histories conflict, freeze the disputed identity. Re-establish a new identity independently. No signature by the disputed key can determine who should control it.
 
+A restored owner key without a [current, exclusive writer](devices.md#current-writer-after-interruption) cannot safely continue the sigchain. A new conversation admission cannot restore old message keys. Conversely, leaving a group does not require withdrawing a healthy phone everywhere. A [deliberate return](groups.md#return-after-removal) can keep its active device grant with new consent, new MLS keys and a new join boundary.
+
 ## What the ID means
 
 The short ID fingerprints the exact owner public key and identity format. A full contact adds the key and signed history. One ID supports different purposes without pretending that it contains several independent public keys. Verify each grant by its exact issuing event. The current head advances on every event. An unrelated claim cannot rotate a signer or approve a device.
@@ -68,6 +70,7 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 | A2 GrantArchive / HPKE recipient slot | 4,680 / 1,168 |
 | S2 signature record / C2 credential identity | 5,512 / 3,503 |
 | C2 attachment descriptor | 130 |
+| C2 invitation binding / Repair binding | 82 / 329 |
 
 ## Why these choices
 
@@ -77,6 +80,10 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 - [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) would add a second messaging state machine and require a boundary when expanding a conversation. MLS already gives each device a leaf, can start asynchronously and covers both group sizes. The application still has to solve delivery, authority and partitions.
 - One integrated cryptographic profile would simplify dispatch. It would also force a new identity for an unrelated file change. Typed versions and an explicit allowlist limit this cost without negotiating unreviewed combinations.
 
+### Shared checks
+
+Use one [typed proof history](history.md) for account claims and introductions, one [staging and chunk reader](messages.md#one-reader-two-release-decisions) for files, one [reservation procedure](groups.md#one-reservation-per-operation) for joining a group and one [final approval check](transitions.md#one-release-check) across workflows. Bind each decision to its original purpose. Changing the intended audience, device, policy or group point invalidates the relevant approvals. A public proof cannot grant authority.
+
 ## Before release
 
-Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Keep unsupported workflows disabled.
+Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Require [signer qualification](history.md#signing-provider-contract), [all-leaf admission checks](groups.md#check-the-whole-tree-before-inviting), bounded shared Welcome storage and [detached handshake validation](reconnect.md#what-the-mls-adapter-must-supply). Keep unsupported workflows disabled.

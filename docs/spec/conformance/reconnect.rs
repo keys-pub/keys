@@ -22,8 +22,40 @@ fn path(items: &[Candidate]) -> Path<'_> {
         advertised: items.last().map(|c| advance(*c).unwrap()).unwrap_or(BASE),
     }
 }
+// The test's content label stands for the exact signed removal on this parent.
+// Delivery order, local timestamps and the person's ID alone cannot identify it.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+struct Removal {
+    subject: Id,
+    parent: Parent,
+    signer: E,
+    signed: Id,
+}
+fn removal(c: Candidate) -> Removal {
+    let Evict(subject) = c.change else {
+        panic!("expected a verified whole-person removal")
+    };
+    Removal {
+        subject,
+        parent: c.parent,
+        signer: c.author,
+        signed: c.content,
+    }
+}
+
+#[derive(Default)]
+struct Ledger {
+    pending: BTreeSet<Removal>,
+    // Persist only after verifying the canonical exclusion. A supplied peer
+    // claim cannot populate these local records.
+    settled: BTreeMap<Removal, Parent>,
+    returns: BTreeSet<(E, Parent)>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
+    outstanding: BTreeSet<Removal>,
+    settled: BTreeMap<Removal, Parent>,
     preferred: Parent,
     split: bool,
     pending: Roster,
@@ -35,7 +67,7 @@ struct Plan {
 
 // All paths start at the same locally checked point. Carried whole-person
 // removals and verified device closures are inputs independent of the winner.
-fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan> {
+fn plan(paths: &[Path], revoked: &Roster, ledger: &Ledger) -> Option<Plan> {
     let shared = paths
         .first()?
         .items
@@ -45,7 +77,9 @@ fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan
         .count();
     let mut at_split = initial();
     let mut known = BTreeMap::new();
-    let mut removals = carried.clone();
+    let mut evidence = BTreeSet::new();
+    let mut entries = BTreeSet::new();
+    let mut interrupted = Roster::new();
     let mut admissions = Roster::new();
     let mut checked = Vec::new();
     for p in paths {
@@ -65,16 +99,22 @@ fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan
                 return None;
             }
             roster = item.apply(&roster, &ADMINS, revoked)?;
-            if index >= shared {
-                match item.change {
-                    Evict(i) => {
-                        removals.insert(i);
-                    }
-                    Add(e) => {
+            // Even a shared prefix can contain a completed expulsion and
+            // a later re-entry. It is still subject to the local journal.
+            match item.change {
+                Evict(_) => {
+                    evidence.insert(removal(item));
+                }
+                Add(e) => {
+                    entries.insert((e, advance(item)?));
+                    if index >= shared {
                         admissions.insert(e);
                     }
-                    _ => {}
                 }
+                _ => {}
+            }
+            if index >= shared {
+                interrupted.extend(at_split.difference(&roster).copied());
             }
             if index + 1 == shared {
                 at_split = roster.clone()
@@ -100,11 +140,60 @@ fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan
         .map(|p| p.advertised)
         .collect();
     let split = !stranded.is_empty();
-    if !split {
-        removals = carried.clone()
+    // Preserve obligations independently from history selection. Verify
+    // every remembered resolution against this exact continuing lineage.
+    evidence.extend(&ledger.pending);
+    evidence.extend(ledger.settled.keys());
+    let mut snapshots = BTreeMap::from([(BASE, initial())]);
+    let mut current = initial();
+    for &item in chosen.items {
+        current = item.apply(&current, &ADMINS, revoked)?;
+        snapshots.insert(advance(item)?, current.clone());
     }
-    if admissions.iter().any(|e| removals.contains(&e.owner)) {
-        return None;
+    let position = |point| chosen.items.iter().position(|&c| advance(c) == Some(point));
+    let mut removals = BTreeSet::new();
+    let mut settled = BTreeMap::new();
+    let mut outstanding = BTreeSet::new();
+    for proof in evidence {
+        if proof.parent.group != BASE.group {
+            return None;
+        }
+        let subject = proof.subject;
+        let absent = |r: &Roster| r.iter().all(|e| e.owner != subject);
+        if let Some(&at) = ledger.settled.get(&proof) {
+            if !absent(snapshots.get(&at)?) {
+                return None;
+            }
+            for &(entry, point) in entries.iter().filter(|(e, _)| e.owner == subject) {
+                // Both points must belong to the verified same path. An
+                // unreviewed or concurrent return is not a continuation.
+                let entry_index = position(point)?;
+                if chosen.items[entry_index].change != Add(entry)
+                    || (entry_index >= position(at)? && !ledger.returns.contains(&(entry, point)))
+                {
+                    return None;
+                }
+            }
+            settled.insert(proof, at);
+        } else {
+            // Only a provably earlier Add can precede this unsettled
+            // removal. A concurrent one or a later return requires review.
+            for &(_, point) in entries.iter().filter(|(e, _)| e.owner == subject) {
+                let eviction_index = chosen
+                    .items
+                    .iter()
+                    .position(|&c| matches!(c.change, Evict(_)) && removal(c) == proof)?;
+                if position(point)? >= eviction_index {
+                    return None;
+                }
+            }
+            if absent(roster) {
+                settled.insert(proof, chosen.advertised);
+            } else {
+                removals.insert(subject);
+                outstanding.insert(proof);
+            }
+        }
     }
     let (pending, remaining): (Roster, Roster) = roster
         .iter()
@@ -115,7 +204,7 @@ fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan
     }
     let continuous: Roster = at_split
         .intersection(&remaining)
-        .filter(|e| checked.iter().all(|(_, r)| r.contains(e)))
+        .filter(|e| !interrupted.contains(e))
         .copied()
         .collect();
     let invite_again = admissions
@@ -124,6 +213,8 @@ fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan
         .copied()
         .collect();
     Some(Plan {
+        outstanding,
+        settled,
         preferred: chosen.advertised,
         split,
         pending,
@@ -134,7 +225,7 @@ fn plan(paths: &[Path], revoked: &Roster, carried: &BTreeSet<Id>) -> Option<Plan
     })
 }
 fn decide(paths: &[Path]) -> Option<Plan> {
-    plan(paths, &Roster::new(), &BTreeSet::new())
+    plan(paths, &Roster::new(), &Ledger::default())
 }
 
 #[test]
@@ -154,9 +245,12 @@ fn both_expulsions_cover_all_devices_in_either_delivery_order() {
     assert_eq!(p.preferred, advance(REMOVE).unwrap());
     assert_eq!(p.remaining, Roster::from([AM, AP, BOB]));
     assert_eq!(p.pending, Roster::from([DAN]));
+    assert_eq!(p.outstanding, BTreeSet::from([removal(other)]));
     let next = [REMOVE, change(p.preferred, AM, Evict(DAN.owner), 11)];
     let done = decide(&[path(&next), path(&b)]).unwrap();
     assert!(done.pending.is_empty());
+    assert!(done.outstanding.is_empty());
+    assert_eq!(done.settled[&removal(other)], done.preferred);
     assert_eq!(done.remaining, p.remaining);
 }
 
@@ -166,13 +260,13 @@ fn a_losing_branch_carries_a_withdrawal_even_without_a_prune() {
     let remote = [change(BASE, BOB, Refresh, 22)];
     let revoked = Roster::from([AM]);
     let orders = [path(&local), path(&remote)];
-    let p = plan(&orders, &revoked, &BTreeSet::new()).unwrap();
+    let p = plan(&orders, &revoked, &Ledger::default()).unwrap();
     assert_eq!(p.preferred, advance(local[0]).unwrap());
     assert_eq!(p.pending, revoked);
     assert!(p.remaining.contains(&AP));
     assert!(!p.continuous.contains(&AM));
     let done = [local[0], change(p.preferred, CAROL, Prune(AM), 23)];
-    let applied = plan(&[path(&done), path(&remote)], &revoked, &BTreeSet::new()).unwrap();
+    let applied = plan(&[path(&done), path(&remote)], &revoked, &Ledger::default()).unwrap();
     assert!(applied.pending.is_empty() && !applied.remaining.contains(&AM));
     assert!(decide(&[path(&done), path(&remote)]).is_none()); // missing proof
 }
@@ -181,7 +275,12 @@ fn a_losing_branch_carries_a_withdrawal_even_without_a_prune() {
 fn a_losing_prune_and_winning_eviction_both_take_effect() {
     let a = [REMOVE];
     let b = [change(BASE, DAN, Prune(AP), 24)];
-    let p = plan(&[path(&a), path(&b)], &Roster::from([AP]), &BTreeSet::new()).unwrap();
+    let p = plan(
+        &[path(&a), path(&b)],
+        &Roster::from([AP]),
+        &Ledger::default(),
+    )
+    .unwrap();
     assert_eq!(p.preferred, advance(REMOVE).unwrap());
     assert_eq!(p.pending, Roster::from([AP]));
     assert_eq!(p.remaining, Roster::from([AM, BOB, DAN]));
@@ -245,10 +344,23 @@ fn incomplete_evidence_or_a_conflicting_readmission_does_not_choose_a_fallback()
     assert!(plan(
         &[path(&a), path(&b)],
         &Roster::new(),
-        &BTreeSet::from([EVE.owner])
+        &Ledger {
+            pending: BTreeSet::from([removal(change(
+                advance(ADD).unwrap(),
+                AM,
+                Evict(EVE.owner),
+                22
+            ))]),
+            ..Ledger::default()
+        }
     )
     .is_none());
-    assert!(plan(&[path(&[])], &Roster::from([AM, AP, BOB]), &BTreeSet::new()).is_none());
+    assert!(plan(
+        &[path(&[])],
+        &Roster::from([AM, AP, BOB]),
+        &Ledger::default()
+    )
+    .is_none());
 }
 
 #[test]
@@ -258,7 +370,10 @@ fn evidence_present_on_only_one_side_still_holds_new_sends() {
     let p = plan(
         &[path(&a), path(&b)],
         &Roster::new(),
-        &BTreeSet::from([CAROL.owner]),
+        &Ledger {
+            pending: BTreeSet::from([removal(REMOVE)]),
+            ..Ledger::default()
+        },
     )
     .unwrap();
     assert_eq!(p.pending, Roster::from([CAROL, C2ND]));
@@ -536,4 +651,112 @@ fn fresh_join_may_have_a_lower_epoch_but_never_reinstalls_a_discarded_state() {
     blocked.continuous.insert(BOB);
     blocked.remaining.remove(&BOB);
     assert!(complete(&mut Some(r), r.source, &blocked, &extension, result).is_none());
+}
+
+#[test]
+fn replay_of_a_settled_expulsion_does_not_expel_an_approved_return() {
+    let race = change(BASE, BOB, Refresh, 42);
+    let removed = [REMOVE];
+    let side = [race];
+    let p = decide(&[path(&removed), path(&side)]).unwrap();
+    let proof = removal(REMOVE);
+    let at = advance(REMOVE).unwrap();
+    assert_eq!(p.settled[&proof], at);
+    let admit = change(at, BOB, Add(CAROL), 43);
+    let restored = [REMOVE, admit];
+    let paths = [path(&restored), path(&side)];
+    let mut journal = Ledger {
+        settled: p.settled,
+        pending: BTreeSet::from([proof]),
+        ..Ledger::default()
+    };
+    assert!(plan(&paths, &Roster::new(), &journal).is_none()); // no consent
+    assert!(plan(&[path(&restored)], &Roster::new(), &journal).is_none());
+    assert!(decide(&[path(&restored), path(&removed)]).is_none());
+    let signed_before = [ADD, change(advance(ADD).unwrap(), AM, Evict(EVE.owner), 47)];
+    let closed = decide(&[path(&signed_before)]).unwrap();
+    assert!(!closed.remaining.contains(&EVE));
+    journal.returns.insert((CAROL, advance(admit).unwrap()));
+    let approved = plan(&paths, &Roster::new(), &journal).unwrap();
+    assert!(plan(&[path(&restored)], &Roster::new(), &journal)
+        .unwrap()
+        .remaining
+        .contains(&CAROL));
+    assert!(approved.remaining.contains(&CAROL) && approved.pending.is_empty());
+    assert!(!approved.continuous.contains(&CAROL));
+    assert_eq!(
+        approved,
+        plan(&[paths[1], paths[0]], &Roster::new(), &journal).unwrap()
+    );
+    assert!(plan(&paths, &Roster::from([CAROL]), &journal).is_none()); // G revoked
+    journal.settled.insert(proof, advance(race).unwrap());
+    assert!(plan(&paths, &Roster::new(), &journal).is_none()); // discarded point
+    journal.settled.insert(proof, at);
+    let other = change(BASE, BOB, Evict(CAROL.owner), 44);
+    assert!(plan(&[path(&restored), path(&[other])], &Roster::new(), &journal).is_none());
+}
+
+#[test]
+fn a_device_admitted_before_the_split_can_remain_continuous() {
+    let at = advance(ADD).unwrap();
+    let a = [ADD, change(at, AM, Refresh, 10)];
+    let b = [ADD, change(at, BOB, Refresh, 11)];
+    assert!(decide(&[path(&a), path(&b)])
+        .unwrap()
+        .continuous
+        .contains(&EVE));
+}
+
+// A provider has authenticated the proposal values. Authorization of the
+// package, its keys and the sponsor remains a separate prerequisite.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Inline {
+    RemoveLeaf(E),
+    BoundPackage(E, Id),
+    Reference,
+}
+
+fn replacement(r: Reservation, roster: &Roster, proposals: &[Inline], has_path: bool) -> bool {
+    use Inline::*;
+    has_path
+        && r.requester != r.sponsor
+        && roster.contains(&r.sponsor)
+        && roster.contains(&r.requester)
+        && matches!(proposals,
+            [RemoveLeaf(old),BoundPackage(new,package)] |
+            [BoundPackage(new,package),RemoveLeaf(old)]
+            if *old==r.requester && *new==*old && *package==r.package)
+}
+
+#[test]
+fn only_a_bound_replacement_preserves_a_live_membership_in_either_order() {
+    use Inline::*;
+    let r = Reservation {
+        source: BASE,
+        target: BASE,
+        exchange: [1; 32],
+        requester: AM,
+        sponsor: BOB,
+        package: [2; 48],
+    };
+    let roster = initial();
+    let add = BoundPackage(AM, r.package);
+    let remove = RemoveLeaf(AM);
+    assert!(replacement(r, &roster, &[remove, add], true));
+    assert!(replacement(r, &roster, &[add, remove], true));
+    assert!(!replacement(r, &roster, &[add, remove], false));
+    for list in [
+        &[remove][..],
+        &[add, add],
+        &[remove, Reference],
+        &[remove, add, add],
+        &[remove, BoundPackage(AP, r.package)],
+        &[remove, BoundPackage(AM, [9; 48])],
+        &[RemoveLeaf(AP), add],
+    ] {
+        assert!(!replacement(r, &roster, list, true));
+    }
+    let mut gone = roster;
+    gone.remove(&AM);
+    assert!(!replacement(r, &gone, &[remove, add], true));
 }

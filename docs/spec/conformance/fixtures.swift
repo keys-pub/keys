@@ -191,7 +191,8 @@ func point(_ n: Int) -> Data { number(n) + Data(repeating: UInt8(80+n), count: 4
 func offer(_ intent: UInt8, _ nonce: UInt8, _ rules: Data, _ base: Data,
            _ from: Data, _ by: Data, _ to: Data, _ audience: [Data]) -> [String: String] {
     let start = Data([c2, intent]) + seed(nonce)
-    var raw = pack(start, shortNumber(rules.count), rules, base, from, by, to, shortNumber(audience.count))
+    let resultKind: UInt8 = intent == 4 ? 1 : rules[2] // examples start from their founding kind
+    var raw = pack(start, shortNumber(rules.count), rules, base, Data([resultKind]), from, by, to, shortNumber(audience.count))
     for e in audience.sorted(by: { $0.lexicographicallyPrecedes($1) }) { raw += e }
     let bound = start + hash(domain("invite") + raw)
     return ["offer": raw.base64EncodedString(), "binding": bound.base64EncodedString()]

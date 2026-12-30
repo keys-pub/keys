@@ -164,7 +164,7 @@ fn lost_laptop_closes_linked_keys_only() {
         Some(Wing::sk_to_pk(&wing(20)).to_bytes().as_slice())
     );
     assert_eq!(known.archives[&cold].custodian, owner);
-    assert_eq!(old.introductions, known.introductions);
+    assert_eq!(old.proofs, known.proofs);
     assert!(alice(&raw, 10).a2(&cold).is_none());
     let still_readable = bytes(&v["archive"]);
     assert!(open_archive(&v, &still_readable, &wing(20)).is_some());
