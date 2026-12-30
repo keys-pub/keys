@@ -157,3 +157,41 @@ pub fn path_data(mut input: &[u8], expected: usize) -> Option<PathData<'_>> {
     }
     input.is_empty().then_some(PathData { installed, sides })
 }
+
+// The same authenticated application frame is used on an independent direct
+// chat or confidential handoff. This is only a bound on framing. Check the
+// one exact reservation and the signed package before accepting any action.
+pub fn acceptance(frame: &[u8]) -> Option<([u8; 32], &[u8])> {
+    if !(67..=66 + 65536).contains(&frame.len()) || frame[..2] != [2, 6] {
+        return None;
+    }
+    Some((frame[34..66].try_into().ok()?, &frame[66..]))
+}
+
+// Only the reply length depends on Probe. The caller computes the complete
+// shareable inventory for the agreed interval before compacting the list.
+pub fn advertise(probe: &[u8], history: &[Point], verified: &Inventory) -> Option<Vec<u8>> {
+    let announced: Point = probe.try_into().ok()?;
+    if announced[..8] == [0; 8]
+        || !(1..=LIMIT + 1).contains(&history.len())
+        || verified.len() > LIMIT
+    {
+        return None;
+    }
+    let tip = history.last()?;
+    let points = if &announced == tip {
+        std::slice::from_ref(tip)
+    } else {
+        history
+    };
+    let mut out = (points.len() as u16).to_be_bytes().to_vec();
+    for point in points {
+        out.extend(point);
+    }
+    out.extend((verified.len() as u16).to_be_bytes());
+    for (id, tag) in verified {
+        out.extend(id);
+        out.extend(tag);
+    }
+    Some(out)
+}

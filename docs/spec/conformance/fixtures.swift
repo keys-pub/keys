@@ -7,6 +7,7 @@ func seed(_ n: UInt8) -> Data { Data(repeating: n, count: 32) }
 func domain(_ label: String) -> Data { Data(("keys.pub/2/" + label + "\0").utf8) }
 func hash(_ data: Data) -> Data { Data(SHA384.hash(data: data)) }
 func number(_ n: Int) -> Data { withUnsafeBytes(of: UInt64(n).bigEndian) { Data($0) } }
+func word(_ n: UInt32) -> Data { withUnsafeBytes(of: n.bigEndian) { Data($0) } }
 func shortNumber(_ n: Int) -> Data { withUnsafeBytes(of: UInt16(n).bigEndian) { Data($0) } }
 
 // CryptoKit exposes X-Wing and the file primitives. Use OpenSSL for ML-DSA-65
@@ -221,7 +222,7 @@ let repairs = [
 let evictRef = Data(repeating: 98, count: 48), confirmation = Data(repeating: 99, count: 48)
 let heads = pack(shortNumber(1), point(7), shortNumber(1), evictRef, confirmation)
 let fetch = pack(point(7), point(7), shortNumber(1), evictRef)
-let probe = pack(Data([c2, 7]), seed(38), group, ap, exchange, Data([1]), number(0))
+let probe = pack(Data([c2, 7]), seed(38), group, ap, exchange, Data([1]), word(56), word(0), point(7))
 
 func attachment(_ data: Data, id: UInt8) throws -> (Data, Data) {
     let prefix = Data([c2, 4]) + seed(id) + number(data.count) + number(1_800_000_000)

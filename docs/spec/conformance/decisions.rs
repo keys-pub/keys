@@ -2,10 +2,10 @@
 //! stand for provider-authenticated actions, never for a remote "settled" bit.
 use super::*;
 #[path = "sync.rs"]
-mod wire;
+pub(super) mod wire;
 use wire::{fetch, heads, path_data, reference, requested, Inventory, Point};
 
-fn point(p: Parent) -> Point {
+pub(super) fn point(p: Parent) -> Point {
     [&p.epoch.to_be_bytes()[..], &p.transcript]
         .concat()
         .try_into()
@@ -74,14 +74,14 @@ fn checked_sides(
             return None;
         }
         prev = Some((parent, c.content));
-        result.insert(removal(*c));
+        result.extend(removals(*c));
     }
     missing.is_empty().then_some(result)
 }
 
 #[test]
 fn never_installed_sibling_reaches_a_peer_with_the_same_head() {
-    let loser = change(BASE, BOB, Evict(DAN.owner), 46);
+    let loser = change(BASE, BOB, Evict(&[DAN.owner]), 46);
     let mut round = Round::new(AP);
     for c in [REMOVE, loser, loser] {
         round.observe(c);
@@ -128,7 +128,7 @@ fn never_installed_sibling_reaches_a_peer_with_the_same_head() {
     assert!(receive(&[&[0, 0, 0, 1][..], &side(REMOVE, [7; 48])].concat()).is_none());
 
     // Both the carried and the on-path decision need local settlement.
-    let exclude = change(tip, AM, Evict(DAN.owner), 53);
+    let exclude = change(tip, AM, Evict(&[DAN.owner]), 53);
     let excluded = [REMOVE, exclude];
     let done = plan(&[path(&excluded)], &Roster::new(), &journal).unwrap();
     assert!(done.outstanding.is_empty());
@@ -205,8 +205,8 @@ fn swift_equal_head_fetch_and_strict_bounds() {
 
 #[test]
 fn conflicting_uninstalled_actions_from_one_author_require_review() {
-    let a = change(BASE, BOB, Evict(CAROL.owner), 81);
-    let b = change(BASE, BOB, Evict(DAN.owner), 82);
+    let a = change(BASE, BOB, Evict(&[CAROL.owner]), 81);
+    let b = change(BASE, BOB, Evict(&[DAN.owner]), 82);
     let journal = Ledger {
         pending: BTreeSet::from([removal(a), removal(b)]),
         ..Ledger::default()
@@ -215,4 +215,236 @@ fn conflicting_uninstalled_actions_from_one_author_require_review() {
         plan(&[path(&[REMOVE])], &Roster::new(), &journal),
         Err(Hold::ConflictingActions)
     );
+}
+
+#[test]
+fn same_tip_still_fetches_every_missing_hint() {
+    let mut history = Vec::new();
+    for n in 1u64..=1025 {
+        history.push(Parent {
+            group: BASE.group,
+            epoch: n,
+            transcript: hash(&n.to_be_bytes()),
+        });
+    }
+    history[BASE.epoch as usize - 1] = BASE;
+    let tip = *history.last().unwrap();
+    let lost = change(BASE, BOB, Evict(&[DAN.owner]), 46);
+    let marker = [8; 48];
+    let local = Inventory::new();
+    for list in [&local, &inventory(lost, marker)] {
+        let large = encode_heads(&history, list);
+        let ordered: Vec<_> = history.iter().copied().map(point).collect();
+        let small = wire::advertise(&point(tip), &ordered, list).unwrap();
+        assert_eq!(
+            wire::advertise(&point(history[1023]), &ordered, list),
+            Some(large.clone())
+        );
+        assert_eq!(small, encode_heads(&[tip], list));
+        for wrong in [&[][..], &[0; 56], &[1; 55], &[1; 57]] {
+            assert!(wire::advertise(wrong, &ordered, list).is_none());
+        }
+        let (all, inventory_a) = heads(&large).unwrap();
+        let (current, inventory_b) = heads(&small).unwrap();
+        assert_eq!(inventory_a, inventory_b);
+        let query = fetch(point(tip), &all, &inventory_a, &local).unwrap();
+        assert_eq!(
+            query,
+            fetch(point(tip), &current, &inventory_b, &local).unwrap()
+        );
+        let (distance, need) = requested(&query, &current, &inventory_b).unwrap();
+        assert_eq!(distance, 0);
+        assert_eq!(need.len(), list.len());
+        assert_eq!(large.len() - small.len(), 56 * 1024);
+        assert_eq!(small.len(), 60 + 96 * list.len());
+        if !list.is_empty() {
+            let msg = [&[0, 0, 0, 1][..], &side(lost, marker)].concat();
+            let verified = checked_sides(&msg, &need, &inventory_b, &[lost]).unwrap();
+            assert_eq!(verified, BTreeSet::from([removal(lost)]));
+            assert!(fetch(
+                point(tip),
+                &current,
+                &inventory_b,
+                &inventory(lost, [9; 48])
+            )
+            .is_none());
+        }
+        let older = point(history[1023]);
+        assert!(fetch(older, &current, &inventory_b, &local).is_none());
+        assert!(fetch(older, &all, &inventory_a, &local).is_some());
+    }
+}
+
+#[test]
+fn one_signed_batch_produces_all_owner_obligations_and_separate_returns() {
+    let action = change(BASE, AM, Evict(&[CAROL.owner, DAN.owner]), 128);
+    let all = [CAROL, C2ND, DAN];
+    assert!(action.matches_removes(&initial(), &all, &Roster::new()));
+    for subset in [&all[1..], &all[..2]] {
+        assert!(!action.matches_removes(&initial(), subset, &Roster::new()));
+    }
+    let covered: BTreeSet<_> = removals(action).collect();
+    assert_eq!(covered.len(), 2);
+    let tag = [11; 48];
+    let hints = inventory(action, tag);
+    assert_eq!(hints.len(), 1);
+    let body = [&[0, 0, 0, 1][..], &side(action, tag)].concat();
+    let batch = checked_sides(&body, &BTreeSet::from([id(action)]), &hints, &[action]).unwrap();
+    assert_eq!(batch, covered);
+    let mut ledger = Ledger {
+        pending: batch,
+        ..Ledger::default()
+    };
+    let held = plan(&[path(&[])], &Roster::new(), &ledger).unwrap();
+    assert_eq!(held.outstanding, covered);
+    assert_eq!(held.pending, Roster::from(all));
+    let point = advance(action).unwrap();
+    let closed = plan(&[path(&[action])], &Roster::new(), &ledger).unwrap();
+    assert_eq!(closed.settled.len(), 2);
+    ledger.settled = closed.settled;
+    let admit = change(point, BOB, Add(CAROL), 129);
+    let history = [action, admit];
+    let path = [path(&history)];
+    assert_eq!(
+        plan(&path, &Roster::new(), &ledger),
+        Err(Hold::ReviewReturn)
+    );
+    ledger.returns.insert((CAROL, advance(admit).unwrap()));
+    let result = plan(&path, &Roster::new(), &ledger).unwrap();
+    assert!(result.remaining.contains(&CAROL));
+    assert!(!result.remaining.contains(&C2ND) && !result.remaining.contains(&DAN));
+    assert!(result.outstanding.is_empty() && result.invite_again.is_empty());
+    assert_eq!(result.settled, ledger.settled);
+}
+
+// Authentication supplies both endpoints and the independent route. The
+// package checker supplies a binding for exactly the bytes it verified.
+#[derive(Clone)]
+struct Reserved {
+    offer: Offer,
+    route: Id,
+    used: bool,
+}
+#[derive(Clone, Copy)]
+struct Channel {
+    sender: E,
+    receiver: E,
+    route: Id,
+}
+fn accept<'a>(
+    frame: &'a [u8],
+    channel: Channel,
+    entries: &mut [Reserved],
+    current: &Offer,
+    verify: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Option<&'a [u8]> {
+    let (nonce, raw) = wire::acceptance(frame)?;
+    let mut matches = entries.iter_mut().filter(|r| {
+        r.offer.nonce == nonce
+            && r.route == channel.route
+            && r.offer.target == channel.sender
+            && r.offer.initiator == channel.receiver
+    });
+    let only = matches.next()?;
+    if matches.next().is_some()
+        || only.used
+        || only.offer.encode()? != current.encode()?
+        || only.offer.binding()? != verify(raw)?
+    {
+        return None;
+    }
+    only.used = true;
+    Some(raw)
+}
+
+#[test]
+fn acceptance_needs_one_exact_approved_offer_on_the_verified_channel() {
+    let r = super::repair::example_offer();
+    let mut ordinary = r.clone();
+    ordinary.intent = 2;
+    ordinary.target = EVE;
+    ordinary.roster = initial().into_iter().chain([EVE]).collect();
+    ordinary.replacements.clear();
+    for o in [ordinary, r] {
+        let current = Reserved {
+            offer: o.clone(),
+            route: [45; 48],
+            used: false,
+        };
+        let channel = Channel {
+            sender: o.target,
+            receiver: o.initiator,
+            route: current.route,
+        };
+        let raw = vec![33; 65536]; // framing boundary only, real packages in mls/delivery.rs
+        let frame = [&[C2, 6][..], &[53; 32], &o.nonce, &raw].concat();
+        assert_eq!(frame.len(), 65602);
+        let verify = |b: &[u8]| if b == raw { o.binding() } else { None };
+        let read = |m: &[u8], route: Channel, reservations: &mut [Reserved], now: &Offer| {
+            accept(m, route, reservations, now, verify).is_some()
+        };
+        let mut live = [current.clone()];
+        let mut stale = o.clone();
+        stale.epoch += 1;
+        assert!(!read(&frame, channel, &mut live, &stale));
+        let mut wrong_group = o.clone();
+        wrong_group.policy.random[0] ^= 1;
+        assert!(!read(&frame, channel, &mut live, &wrong_group));
+        for route in [
+            Channel {
+                sender: AM,
+                ..channel
+            },
+            Channel {
+                receiver: DAN,
+                ..channel
+            },
+            Channel {
+                route: [1; 48],
+                ..channel
+            },
+        ] {
+            assert!(!read(&frame, route, &mut live, &o));
+        }
+        let mut duplicate = [current.clone(), current.clone()];
+        assert!(!read(&frame, channel, &mut duplicate, &o));
+        for i in [0, 1, 34, 65, 66, 65601] {
+            let mut different = frame.clone();
+            different[i] ^= 1;
+            assert!(!read(&different, channel, &mut live, &o));
+        }
+        let mut extra = frame.clone();
+        extra.push(0);
+        assert!(wire::acceptance(&extra).is_none() && wire::acceptance(&frame[..66]).is_none());
+        assert!(accept(&frame, channel, &mut live, &o, |_| Some(vec![1; 82])).is_none());
+        assert!(read(&frame, channel, &mut live, &o));
+        assert!(!read(&frame, channel, &mut live, &o));
+    }
+}
+
+#[test]
+fn only_a_full_nonzero_probe_and_no_replace_operation_are_accepted() {
+    let v = fixtures();
+    let probe = bytes(&v["probe"]);
+    let group = context(&v).group;
+    let dest = examples(&v)[1];
+    let exchange = [37; 32];
+    for (op, n) in [
+        (1, 0),
+        (1, 55),
+        (1, 56),
+        (1, 57),
+        (5, 56),
+        (5, 1024),
+        (8, 1),
+    ] {
+        let mut frame = probe.clone();
+        frame[210] = op;
+        frame[211..215].copy_from_slice(&(n as u32).to_be_bytes());
+        frame.resize(219 + n, 0);
+        if n == 56 {
+            frame[219..227].fill(0);
+        }
+        assert!(assemble(group, dest, exchange, op, &[frame]).is_none());
+    }
 }
