@@ -21,6 +21,7 @@ mod devices;
 mod history;
 mod introductions;
 mod ordering;
+mod permissions;
 mod transition;
 mod writer;
 
@@ -157,12 +158,12 @@ fn authenticated<'a>(
 // fixture's selected checkpoint, without claiming a signing time or live approval.
 fn valid_signature(v: &Value, text: &[u8], signed: &[u8], mode: u8, binding: HashBytes) -> bool {
     let bundle = bytes(&v["contact"]);
-    let state = history::alice(&bundle, 5);
+    let state = permissions::sample(v, &bundle, 1, &["mac"]);
     authorized_signature(&state, text, signed, mode, binding)
 }
 
 fn authorized_signature(
-    state: &history::History,
+    state: &permissions::Authority,
     text: &[u8],
     signed: &[u8],
     mode: u8,
@@ -179,11 +180,11 @@ fn authorized_signature(
     let grant: HashBytes = body[PUBLIC_KEY + ID_LEN..PUBLIC_KEY + ID_LEN + HASH_LEN]
         .try_into()
         .unwrap();
-    state.signer(&grant, history::DOCUMENT) == Some(raw)
+    state.signer(&grant, permissions::DOCUMENT) == Some(raw)
         && body
             == [
                 raw,
-                &state.pin.id,
+                &state.contact.pin.id,
                 &grant,
                 &[mode],
                 &binding,
@@ -201,15 +202,15 @@ fn direct_and_delegated_documents_use_distinct_grants() {
     let direct = bytes(&v["firstSignature"]);
     let mac = bytes(&v["detached"]);
     assert_eq!(TRAILER, 5512);
-    for (n, owner_ok, mac_ok) in [
-        (1, true, false),
-        (2, false, true),
-        (6, false, true),
-        (7, false, false),
-        (9, false, false),
-        (11, false, false),
+    for (n, names, owner_ok, mac_ok) in [
+        (1, &[][..], true, false),
+        (1, &["mac"], true, true),
+        (2, &["mac", "phone"], true, true),
+        (2, &["mac", "withdrawMac"], true, false),
+        (3, &["withdrawMac", "mac", "replacement"], true, false),
+        (4, &["mac"], false, false),
     ] {
-        let state = history::alice(&bundle, n);
+        let state = permissions::sample(&v, &bundle, n, names);
         assert_eq!(
             authorized_signature(&state, msg, &direct, 0, [0; 48]),
             owner_ok
@@ -234,7 +235,7 @@ fn document_routing_context_and_original_bytes_are_covered() {
     assert!(!check(&original[..5511]));
     // Even with a good signature the signer cannot borrow another device's grant.
     let mut prefix = original[..TRAILER - SIG].to_vec();
-    prefix[2050..2098].copy_from_slice(&bytes(&v["heads"][2]));
+    prefix[2050..2098].copy_from_slice(&permissions::reference(&v, "phone"));
     assert!(!check(&sign_test(4, "content", &prefix)));
     assert!(!check(&sign_test(
         4,
@@ -467,7 +468,7 @@ fn context(v: &Value) -> Context {
         group: hash(&input("mls-group", &policy)),
         epoch: 7,
         sender: alice,
-        grant: bytes(&v["heads"][2]).try_into().unwrap(),
+        grant: permissions::reference(v, "phone"),
         transcript: [87; 48],
     }
 }

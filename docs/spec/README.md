@@ -1,10 +1,10 @@
 # Keys.pub Protocol 2
 
-**Design draft · December 2026.** Alice generates one signing key. She signs one entry, called Create. That starts a *sigchain*, an ordered record of what her key authorizes. She can stop there and sign a document. Bob needs just her public contact, the original document and its signature. He can check all three offline, without creating an identity.
+**Design draft · December 2026.** Alice generates one signing key. She signs one entry, called Create. That starts a *sigchain*, an ordered record of her public assertions. She can stop there and sign a document. Bob needs just her public contact, the original document and its signature. He can check all three offline, without creating an identity.
 
-When Alice gets a phone, she keeps her ID. She signs an authorization for a key generated on that phone. When she loses her Mac, she can withdraw just the Mac's grant, provided she kept the owner safe and the writer state current elsewhere. Her phone can help remove the Mac from each conversation. No site login, directory, scheduled network check, shared witness or selected online administrator is needed to withdraw a device.
+When Alice gets a phone, she signs a [private permission](devices.md#private-permissions) for a key generated there. If she loses her Mac, she privately withdraws that grant. Neither action changes a single public byte. She needs her safe owner key and current writer state, which she can keep offline elsewhere. No directory, scheduled check, witness or selected administrator.
 
-The two events have different effects. **An owner withdrawal stops relying on a key. An MLS membership change stops encrypting to it in that conversation.** One public history per owner and one private MLS state per device per conversation keep those decisions distinct.
+**One identity, two separate decisions.** The owner decides which keys may act. Each MLS conversation decides which of them participate. A withdrawal stops new reliance as each reader learns it. A group Commit changes who receives future messages. Nobody has to publish a device list or sign a second chain.
 
 ## Read in order
 
@@ -14,7 +14,7 @@ The two events have different effects. **An owner withdrawal stops relying on a 
 | 2. [Sign one file](messages.md#signed-content) | Verify exact bytes and signer authority. | Nothing else. Signing a file does not append an event. |
 | 3. [Prove an account](claims.md) | Publish and revoke a signed GitHub, GitLab or HTTPS claim. | A public resource for the initial post. Withdrawal works without it. |
 | 4. [Introduce a contact](introductions.md) | Exchange a private, scoped statement about a key someone checked. | Consent and a local decision about the introducer. No inherited trust. |
-| 5. [Enroll and lose a device](devices.md) | Grant separate document and chat rights, then withdraw one device. | A fresh signer on each device. Protect owner control independently before relying on recovery. |
+| 5. [Enroll and lose a device](devices.md) | Privately grant separate document and chat rights, then withdraw one device. | A fresh signer on each device. Protect owner control independently before relying on recovery. |
 | 6. [Send or keep a file](messages.md) | Deliver a file through a chat, or export a portable Archive. | An accepted conversation for sending. Separate, explicitly selected decryption grants for Archive. |
 | 7. [Two people, three devices](groups.md) | Message offline contacts, admit devices and expand to a group. | A fresh MLS leaf for each admitted device. A single-use package before an offline start. |
 | 8. [Reconnect and recover](reconnect.md) | Compare pending removals even on matching heads. Catch up, reconcile a split or review a fresh join. | Verified evidence, a continuing membership and an independent private route for repair. |
@@ -29,19 +29,19 @@ Alice and Bob each start with a key. Each enrolls a device for chat. Alice adds 
 
 Suppose Alice has the same two devices in both an existing direct chat and a group. Her Mac disappears while Bob is offline.
 
-1. Alice uses her separately held owner and current writer record to sign one withdrawal. It closes the Mac's grant and its linked Archive keys. Her phone, separately held recovery key and personal ID survive.
-2. On learning of the event, each sender stops new use of the Mac and pauses affected sends. A surviving eligible endpoint can commit its removal in each group, including the direct group. Until informed, Bob may still send under the earlier roster.
+1. Alice uses her separately held owner and current writer record to sign and privately deliver one withdrawal. It closes the Mac's grant and its linked Archive keys. Her phone, separately held recovery key and personal ID survive.
+2. On learning of the withdrawal, each sender stops new use of the Mac and pauses affected sends. A surviving eligible endpoint can commit its removal in each group, including the direct group. Until informed, Bob may still send under the earlier roster.
 3. The replacement generates its own fresh secrets. A new grant and each conversation's approval are separate steps. The replacement receives future traffic only. Reading stored history and reopening saved files require their own surviving material.
 
 Losing the owner is different. If the owner secret could have been copied or two authenticated histories conflict, freeze the disputed identity. Re-establish a new identity independently. No signature by the disputed key can determine who should control it.
 
-A restored owner key without a [current, exclusive writer](devices.md#current-writer-after-interruption) cannot safely continue the sigchain. A new conversation admission cannot restore old message keys. Conversely, leaving a group does not require withdrawing a healthy phone everywhere. A [deliberate return](groups.md#return-after-removal) can keep its active device grant with new consent, new MLS keys and a new join boundary.
+A restored owner key without a [current, exclusive writer](devices.md#current-writer-after-interruption) cannot safely continue the sigchain or issue private permissions. A new conversation admission cannot restore old message keys. Conversely, leaving a group does not require withdrawing a healthy phone everywhere. A [deliberate return](groups.md#return-after-removal) can keep its active device grant with new consent, new MLS keys and a new join boundary.
 
 An offline member with its original signer and group state first tries [ordinary catch-up](reconnect.md#ordinary-catch-up). A historical Add can outlive the provider's acceptance window. A reviewed replacement can restore future traffic after an independently verified gap. An approved [joint replacement](reconnect.md#one-replacement-procedure) can also restore two devices that missed their first Welcomes together. Neither operation can replace a lost signer, restore old messages or cancel an expulsion.
 
 ## What the ID means
 
-The short ID fingerprints the exact owner public key and identity format. A full contact adds the key and signed history. One ID supports different purposes without pretending that it contains several independent public keys. Verify each grant by its exact issuing event. The current head advances on every event. An unrelated claim cannot rotate a signer or approve a device.
+The short ID fingerprints the owner key and format. A full contact adds the key and public history. It can verify a claim, introduction or direct owner signature. To use a delegated key, check its exact private certificate as well. Only public events advance the head. Neither a matching head nor a longer chain can establish which devices are current.
 
 A verified history is the longest unambiguous prefix that a particular reader has observed. It cannot prove freshness, uniqueness of a human being, exclusive possession or that all devices have heard the news. A service can withhold evidence. Keep authority, direct comparison, introduced attribution, site observation and membership separate. Never silently import trust.
 
@@ -67,9 +67,10 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 | Identity or signer ID | 48 (88 Bech32m characters) |
 | Create or Retire | 3,415 |
 | First binary contact | 5,418 (7,249 characters in full text form) |
-| Device proof / GrantDevice | 3,495 / 5,368 |
-| Claim, Introduce or a single withdrawal | 3,463 |
-| A2 GrantArchive / HPKE recipient slot | 4,680 / 1,168 |
+| Pairing proof / private Device certificate | 3,495 / 5,312 |
+| Claim, Introduce or corresponding public withdrawal | 3,463 |
+| Private A2 certificate / HPKE recipient slot | 4,624 / 1,168 |
+| Private withdrawal of G or J | 3,407 |
 | S2 signature record / C2 credential identity | 5,512 / 3,503 |
 | C2 attachment descriptor | 130 |
 | C2 signed offer binding for admission or replacement | 82 |
@@ -77,7 +78,7 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 ## Why these choices
 
 - [Keys.pub Protocol 1](https://keys.pub/v1/) made a public-key identifier and one sigchain useful immediately. Its [signature recipe](https://keys.pub/docs/specs/sigchain.html#verifying-the-signature) relies on a fixed JSON text position. I2 starts with a key ID and explicit version, authenticates the received bytes and only then interprets the event. Its independent post-quantum signing and encryption keys have no equivalent public conversion.
-- [Keybase](https://book.keybase.io/docs/teams/puk) illustrates device-level revocation. Here a single owner writer orders grants without a service. It has to be available for authority changes. A device may not appoint its own replacement.
+- [Keybase](https://book.keybase.io/docs/teams/puk) illustrates device-level revocation. Here one owner issues independent private permissions without a directory. It has to be available for authority changes. A device may not appoint its own replacement.
 - [OpenPGP](https://www.rfc-editor.org/rfc/rfc9580.html#section-5.2.3.21) separates certification from trusting someone to introduce others. Start with one-hop scoped decisions. Do not publish everyone's social graph.
 - [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/) would add a second messaging state machine and require a boundary when expanding a conversation. MLS already gives each device a leaf, can start asynchronously and covers both group sizes. The application still has to solve delivery, authority and partitions.
 - One integrated cryptographic profile would simplify dispatch. It would also force a new identity for an unrelated file change. Typed versions and an explicit allowlist limit this cost without negotiating unreviewed combinations.
@@ -88,12 +89,12 @@ Use one [typed proof history](history.md) for account claims and introductions, 
 
 ### Recovery in order
 
-1. Resolve pending candidates locally. Compare verified points and all shareable expulsion decisions, even on identical histories. A [shorter reply](reconnect.md#decisions-alongside-the-path) can still require proof. Replay eligible original handshakes in order.
-2. For an installed split, preserve every removal, reconcile the accepted history and keep healthy leaves. Replace only the qualified stranded endpoints. A blocked prefix or failed join requires personal handoff and explicit approval.
-3. After an [interrupted replacement](reconnect.md#interrupted-re-entry), resolve each target independently. Never infer non-installation from silence. A spent package cannot be used again. Actual device loss requires withdrawal and a fresh grant.
+1. Resolve pending candidates locally. Compare verified points and relevant private withdrawals and all shareable expulsion decisions, even on identical histories. A [shorter reply](reconnect.md#decisions-alongside-the-path) can still require proof. Replay eligible original handshakes in order.
+2. For an installed split, preserve every removal and recheck prior conclusions on the selected path, reconcile the accepted history and keep healthy leaves. Replace only the qualified stranded endpoints. A blocked prefix or failed join requires personal handoff and explicit approval.
+3. After an [interrupted replacement](reconnect.md#interrupted-re-entry), resolve each target independently. Never infer non-installation from silence. Keep spent packages distinct from expired, proven unused packages that were durably cancelled and erased. Never reuse either. Actual device loss requires withdrawal and a fresh grant.
 4. Preserve the [verified membership interval](groups.md#return-after-removal). A newcomer does not acquire earlier history. A [local save](messages.md#saving-after-a-group-change) by an uninterrupted recipient never redistributes a pending file.
 
-This revision changes the C2 draft wire examples. Probe carries a 56-byte installed point and Reconnect has five operations. Reject the unassigned operation `05`. No legacy draft reader.
+This pre-release draft replaces the earlier I2 and C2 examples. It keeps the draft selectors and requires a clean start. Reject old public device and Archive operations. Never reinterpret a previously stored pin, owner signing restriction, permission or MLS state. Probe carries a 56-byte installed point and Reconnect has five operations. Reject unassigned operation `05`. After publication apply the [version rules](transitions.md#format-registry).
 
 ## Before release
 

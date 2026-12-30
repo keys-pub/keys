@@ -5,7 +5,7 @@
 ## Start with one key
 
 1. Generate an independent ML-DSA-65 owner key. Let R be its raw 1,952-byte public key. Retain a protected copy of the secret if recovery matters. Compute I below.
-2. Start with sequence 0 and previous head I. Sign exactly one empty Create at sequence 1. Commit it to the [owner journal](devices.md#one-writer) before sharing. Its head, G₀, names the initial document authority.
+2. Start with sequence 0 and previous head I. Sign exactly one empty Create at sequence 1. Commit it to the [owner journal](devices.md#one-writer) before sharing. Its head, G₀, names the owner’s document authority.
 3. Export the [5,418-byte contact](#contact-exchange). To sign a [document](messages.md#signed-content), use R's signing key and G₀. The document signature is separate. It appends nothing to the chain.
 4. Bob checks the signature and contact. He compares the complete [checkpoint](#comparing-checkpoints) with Alice over an independent channel before attaching a personal label. A valid key and a current connection to a person are different facts.
 
@@ -13,15 +13,15 @@ No setup wizard has to issue a second key. A single key can also manage [public 
 
 ### Add capabilities deliberately
 
-| Action | Authority | Effect on the history |
+| Action | Who authorizes it | Public events |
 | --- | --- | --- |
-| Sign a document or the contents of an Archive | Owner until the first device grant, then an active device with document rights | None |
-| Claim an account, introduce someone, withdraw either, grant or withdraw keys, retire | Owner only | One event per operation |
-| Start chatting on this Mac | Owner grants the Mac chat permission once. Its own signer certifies a fresh leaf for each conversation. | One device grant if needed, then no public chat activity |
-| Receive a portable encrypted file | Owner authorizes a separate durable Archive public key | One grant per key |
-| Admit a device to one chat, send or remove a leaf | [Conversation rules](groups.md) | None |
+| Sign a document or Archive | The owner, or an approved private document signer | None |
+| Claim an account, introduce someone, withdraw either, retire | Owner | One each |
+| Allow a Mac to sign or chat | Owner signs a [private permission](devices.md#private-permissions) for its key | None |
+| Receive portable encrypted files | Owner privately authorizes an independent Archive key | None |
+| Admit or remove an endpoint, send a message | [Conversation rules](groups.md) | None |
 
-The first device grant **permanently ends** owner document signing, even if that grant is chat-only or every device is later revoked. Offer both rights by default on the first everyday device and require confirmation of the exact choice. This keeps a direct owner signing path out of a protected setup. A standalone Archive grant, claim or introduction never changes document authority. Never pass the owner to MLS.
+The owner can keep signing documents with G₀ until retirement. Enrollment cannot silently change the meaning of an identical public contact. A protected owner can disable routine document signing locally. Never fall back to the owner when a device is unavailable, ineligible or withdrawn. Never give the owner key to MLS.
 
 ## Binary conventions
 
@@ -32,7 +32,7 @@ I = H(D("identity") || 02 || R)
 K = H(D("signer")   || 02 || signingPublicKey[1952])
 ```
 
-I identifies an owner. K selects an individual ML-DSA-65 signer, including the owner when signing a document. The same key produces distinct I and K. Keep both distinct from a grant reference (the event head), a history checkpoint (sequence and head), an Archive key and an MLS epoch. Treat a collision between different candidate keys as ambiguous and stop. Pin the actual bytes as well as the digest. A new owner key or identity format creates a different identity. Device and Archive changes preserve I.
+I identifies an owner. K selects one ML-DSA-65 signer. Even R has a different K and I. Distinguish these from a public head, a [private permission reference](devices.md#private-permissions), an Archive key and an MLS epoch. Pin the actual bytes. Stop on conflicting inputs with the same digest. Changing R or the identity format creates a new identity. Changing devices or Archive keys preserves I, the contact and its checkpoint byte for byte.
 
 Encode I and K as exactly **88 lowercase [Bech32m](https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki) characters**. Use `keys` for I and `ksig` for K, separator `1`, 77 data characters (8 to 5 bits, zero padding) and six checksum characters. No extra version symbol. Require the right role and canonical round trip. Reject old Bech32 checksums, uppercase, nonzero padding and truncation. A checksum catches some copying mistakes. It cannot authenticate a contact.
 
@@ -54,7 +54,7 @@ head  = H(D("head") || P)
 
 ```
 receive(F, expectedI, R):
-    require 3415 <= len(F) <= 5368
+    require 3415 <= len(F) <= 3463
     require F[0:48] == expectedI and F[48] == 02
     require permitted(I2) and H(D("identity") || 02 || R) == expectedI
     require exact pinned R if present
@@ -63,36 +63,31 @@ receive(F, expectedI, R):
     return authenticated(P[49:], H(D("head") || P))
 ```
 
-Before verification allow only fixed routing, bounded framing, public key decoding, cryptographic checks and fixed comparisons. No sequence, predecessor, opcode, grant or opening decoder, logging of body fields or contact mutation may run. A length is no permission to select a semantic operation. Never reserialize the input for verification. Use the same bytes after verification. Signature verification establishes only the candidate key until the owner is compared.
+Before verification allow only fixed routing, bounded framing, public key decoding, cryptographic checks and fixed comparisons. No sequence, predecessor, opcode or opening decoder, logging of body fields or contact mutation may run. A length is no permission to select a semantic operation. Never reserialize the input for verification. Use the same bytes after verification. Signature verification establishes only the candidate key until the owner is compared.
 
 Compare the exact authenticated prefixes P. Hedged signatures over identical P can differ. They describe one event. Hashing the signed input keeps the reference stable. Persist and retransmit the original signed bytes. If different authenticated inputs appear to share a head, stop and investigate.
 
 ## State transitions
 
-Each event has **one owner signature**. Event references are scoped to this exact owner history. Use the full head of the issuing event for a device or Archive grant. Claims and introductions instead use a unique salted commitment, allowing private disclosure later. In the table, A denotes an Archive format octet.
+Each event has **one owner signature**. Only these six operations exist. Claims and introductions commit to one typed assertion with a fresh private salt. Keep all device and Archive information off this chain, including keys, grants, withdrawals, counts, commitments, list digests, recovery hints and private revisions. Do not advance it just to announce that something changed privately.
 
 | Op | Event | Complete argument | Frame bytes |
 | --- | --- | --- | ---: |
 | `01` | Create | empty | 3,415 |
-| `02` | GrantDevice | `rights[1] \|\| devicePublic[1952]` | 5,368 |
 | `03` | Retire | empty | 3,415 |
 | `04` | Claim | `C[48]` | 3,463 |
 | `05` | RevokeClaim | active `C[48]` | 3,463 |
-| `06` | RevokeDevice | active device grant `G[48]` | 3,463 |
-| `07` | GrantArchive | `A[1] \|\| custodian[48] \|\| publicKey` | 4,680 for A2 |
-| `08` | RevokeArchive | active Archive grant `J[48]` | 3,463 |
 | `09` | Introduce | `T[48]` | 3,463 |
 | `0a` | WithdrawIntroduction | active `T[48]` | 3,463 |
 
-Replay from the empty state. Apply the following rules in order to private state.
+Replay into temporary state before accepting any part of a contact.
 
 1. Check the signature first. Require the next sequence, exact previous head, known operation and exact argument. Create is mandatory and unique at position one. No events follow Retire. Reject extra bytes, duplicate or unknown targets, references to the future and cross-role references.
-2. GrantDevice requires rights `01` for documents, `02` for chat or `03` for both. Reject R, malformed keys and reuse of any earlier device key, including revoked keys. Keep at most eight active device grants. Start permanent delegated mode with the first. A device cannot extend its rights or issue a grant. RevokeDevice ends exactly G and **all active Archive grants bound to G** in the same transition. Keep every other grant intact. An already closed grant cannot be revoked again.
-3. GrantArchive requires custodian G₀ (separately held) or an active device G. G₀ remains a custody label after delegation. It never authorizes deriving a secret from the owner. Store J, A, custodian and the exact key. At most eight active grants. A is a nonzero selector. I2 reserves 1–1,904 key bytes, inferred from the enclosing length. A2 (`02`) requires 1,216 bytes and never reuses either the first 1,184 bytes or final 32 bytes of an earlier A2 key. Reject duplicate `(A, publicKey)` even after revocation. These are byte checks. Validate the [actual KEM key](messages.md#suite) before granting locally and before any cryptographic use. An unsupported or blocked Archive format is inert. Record its opaque grant and revocations without invoking its provider. It cannot authorize a recipient. RevokeArchive ends only J.
-4. Keep one per-owner table keyed by the commitment. Its value is the exact kind (Claim or Introduce) and status (active or withdrawn). Issue only into an absent slot. Withdraw only an active slot of the matching kind. Retire closes every active slot. Keep closed values permanently. Authenticate a disclosure with the domain for the expected kind and require that kind in the table before parsing its opening. A historical match alone grants no current authority. No opening, peer, clock or site is needed to process the history. [Claim](claims.md#signed-commitment) and [introduction](introductions.md#private-opening) domains cannot substitute for each other.
-5. After each nonterminal event require `sequence + activeDevices + activeArchiveKeys + activeClaims + activeIntroductions + 1 <= 1024`. This deliberately reserves even independent withdrawals of linked keys plus a retirement. Reject a grant before exhausting that space. Retire may occur after Create through position 1,024, closes everything and permanently stops new use. Keep the history for historical checks. Plan a fresh independently verified identity before the bound. No automatic pruning, checkpoint reset or chain rollover.
+2. Keep a table per owner keyed by commitment, with the exact kind (Claim or Introduce) and status (active or withdrawn). Issue only into an absent slot. Withdraw only an active slot of the matching kind. Keep closed values permanently. Check the [claim](claims.md#signed-commitment) or [introduction](introductions.md#private-opening) domain and exact stored kind before decoding an opening. Only an active assertion can support current reliance. Processing a history needs no site, opening or private permission.
+3. After each nonterminal event require `sequence + activeClaims + activeIntroductions + 1 <= 1024`. Reserve room to withdraw everything and retire. Plan independent replacement before exhaustion. A private permission consumes no room here.
+4. Retire at positions 2 through 1,024 closes every public assertion and ends new use of R and **all** its private permissions, including those learned later. Retain the history and terminal decision. No automatic pruning, rollover or revival.
 
-Every accepted event advances one head. A grant is stable across unrelated events. Check [revocation effects](devices.md#losing-a-device) immediately on acceptance. Keep prior authorizations as historical evidence only. A valid old credential, introduction or signature does not establish signing time.
+A public event cannot authorize a device. A stale contact cannot restore a withdrawn permission. A signature alone establishes no signing time.
 
 ## Contact exchange
 
@@ -102,25 +97,27 @@ bundle = I[48] || 02 || R[1952] || record[1] || ... || record[n]
 full   = Bech32m("keys", I) || "." || Base64url(bundle[48:])
 ```
 
-The 2,001-byte header carries the candidate key. Require 1–1,024 records and exact EOF, at most 5,500,881 bytes including the header. Never apply the valid start of a failing import. Recompute I, check all signatures and replay the complete bundle before one atomic decision. Recheck the starting state and policy at commit. A truncated export ending on a record boundary may be a valid older history.
+The 2,001-byte header carries the candidate key. Require 1–1,024 records and exact EOF, at most 3,550,065 bytes including the header. Never apply the valid start of a failing import. Recompute I, check all signatures and replay the complete bundle before one atomic decision. Recheck the starting state and policy at commit. A truncated export ending on a record boundary may be a valid older history.
 
-The short ID looks up an exact local contact. The optional full ID carries the entire public bundle. Require exactly one ASCII dot at offset 88 and 7,249–7,334,533 ASCII bytes. Use unpadded canonical [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5), no whitespace, exact round trip and the ordinary bundle reader after prepending decoded I. Never fall back to the short form on error. A full ID changes on every event and exposes grants, activity and linkable commitments. Neither form contains secrets, grants personal trust, proves freshness or triggers network access.
+The short ID looks up an exact local contact. The optional full ID carries the entire public bundle. Require exactly one ASCII dot at offset 88 and 7,249–4,733,445 ASCII bytes. Use unpadded canonical [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5), no whitespace, exact round trip and the ordinary bundle reader after prepending decoded I. Never fall back to the short form on error. A full ID changes on each public event. It exposes the event kinds, order and linkable commitments. It reveals no device roster. Neither form contains secrets, grants personal trust, proves freshness or triggers network access.
 
 The [Protocol 1 key](https://keys.pub/docs/specs/keys.html) could carry Ed25519 public material convertible for X25519. Here the small digest cannot recover a 1,952-byte owner public key or independent device and hybrid encryption keys. A shared seed would expose private material. Use a bundle or the full ID for offline reconstruction. One stable ID can address several purposes. Require explicit purpose and key selection for each operation.
 
+**Sending fewer bytes.** On an existing authenticated exchange, peers with the exact same checked prefix may transfer just its missing, original length-prefixed records. Agree the complete start and requested end checkpoints first. Bound the combined length, reconstruct the ordinary bundle and replay through that exact end. Reject gaps, extra records, stale starts and mismatches atomically. Use full contacts on first use or disagreement. No new import format or way to skip checks. Even a match on every public byte says nothing about [private withdrawals](devices.md#sharing-and-checking-permissions).
+
 ## Comparing checkpoints
 
-Compare the identity format, entire I, sequence in decimal and entire head (64 unpadded Base64url characters) against the owner's current trusted display in person or over an independently authenticated channel. Check the same full R if available. A scan of a code from the original file is not independent. On explicit confirmation, pin R, I and the authenticated history. Keep the **latest observed** checkpoint, **last directly compared** checkpoint and **approved grants** as separate facts. Default to approving only the relevant explicitly reviewed grants at comparison. A later grant requires its own review against a fresh owner comparison for personal use. A [group review](groups.md#who-may-send) stays local to that group.
+Compare the identity format, entire I, sequence in decimal and entire head (64 unpadded Base64url characters) against the owner's current trusted display in person or over an independently authenticated channel. Check the same full R if available. A scan of a code from the original file is not independent. On explicit confirmation, pin R, I and the authenticated history. Keep the **latest observed** and **last directly compared** checkpoints separate from [approval for an individual key](devices.md#sharing-and-checking-permissions).
 
 | Incoming history | Decision |
 | --- | --- |
 | Invalid or unrelated | Reject without changing the saved pin. |
 | Same authenticated prefixes | Idempotent, including a different valid signature over identical P. |
 | Strict prefix | Stale. Keep the longer observed state and all withdrawals. |
-| Valid extension | Advance the observation, apply every closure and the permanent end of direct signing immediately. Retain approvals of unaffected grants. Mark new grants unreviewed. No event grants personal approval. |
-| Retirement | Stop all new use even if preceding grants were never reviewed. Preserve a tombstone. |
+| Valid extension | Advance the observation and apply every closure immediately. Recheck pending work. No public event grants personal approval. |
+| Retirement | Stop all new use. Preserve the terminal decision. |
 | Different valid P at the same position for the same pinned key | Preserve both, freeze this identity even if one branch retires it. Never choose by length or time. |
 
-A comparison in progress is invalidated by a change to its inputs. Recheck affected operations and cancel obsolete approvals. A new grant for a different device does not expel a current one. A public claim, third-party introduction, group invitation or restored backup cannot overwrite a pin, erase a conflict or approve a new key.
+If comparison inputs change, start the affected review again. No public claim, third-party introduction, group invitation or restored backup can overwrite a pin, hide a conflict or approve an endpoint.
 
 A peer may withhold updates forever. Show the exact source and checkpoint behind a decision, including a stale result. Ask for fresh comparison when the risk warrants it. The protocol requires no common directory, witnesses, automatic lookups or periodic check-in. For loss or conflicting authority follow [device recovery](devices.md#losing-a-device) and [independent replacement](transitions.md#replacing-an-identity).

@@ -4,18 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const OP: usize = 8 + HASH_LEN; // offset in the authenticated body
 const TERMINAL: usize = SIGNED_HEADER + OP + 1 + SIG;
-const DEVICE: usize = TERMINAL + 1 + PUBLIC_KEY;
+const PROOF: usize = TERMINAL + HASH_LEN;
 const HEADER: usize = SIGNED_HEADER + PUBLIC_KEY;
 const MAX_FRAMES: usize = 1024;
-pub(super) const MAX_BUNDLE: usize = HEADER + (DEVICE + 2) * MAX_FRAMES;
+pub(super) const MAX_BUNDLE: usize = HEADER + 2 * (TERMINAL + 2) + (PROOF + 2) * (MAX_FRAMES - 2);
 pub(super) const CREATED_END: usize = HEADER + 2 + TERMINAL;
-pub(super) const DOCUMENT: u8 = 1;
-pub(super) const CHAT: u8 = 2;
-
-// Cumulative byte offsets in Alice's exported history. Always replay the prefix.
-pub(super) const ENDS: [usize; 11] = [
-    5418, 10788, 16158, 20840, 25522, 28987, 32452, 35917, 41287, 44752, 48169,
-];
+// Public fixtures contain only Create, Introduce, WithdrawIntroduction and Retire.
+pub(super) const ENDS: [usize; 4] = [5418, 8883, 12348, 15765];
 pub(super) fn alice(bundle: &[u8], seq: usize) -> History<'_> {
     replay(&bundle[..ENDS[seq - 1]]).unwrap()
 }
@@ -27,7 +22,7 @@ fn receive<T>(
     owner: &Public,
     decode: impl FnOnce(&[u8]) -> T,
 ) -> Option<T> {
-    if !(TERMINAL..=DEVICE).contains(&frame.len())
+    if !(TERMINAL..=PROOF).contains(&frame.len())
         || frame[..ID_LEN] != id.0
         || frame[ID_LEN] != I2
         || identity_id(owner) != *id
@@ -49,12 +44,6 @@ pub(super) struct Checkpoint {
     pub head: HashBytes,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Archive<'a> {
-    pub format: u8,
-    pub custodian: HashBytes,
-    pub key: &'a [u8],
-}
 // A shared replay table. The opening decoder and the permitted use stay typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Proof {
@@ -113,35 +102,17 @@ impl Proofs {
 }
 
 pub(super) struct History<'a> {
+    pub bundle: &'a [u8],
     pub owner: &'a [u8],
     prefixes: Vec<&'a [u8]>,
     pub heads: Vec<HashBytes>,
     pub pin: Checkpoint,
-    pub delegated: bool,
-    pub devices: BTreeMap<HashBytes, (u8, &'a [u8])>,
-    pub archives: BTreeMap<HashBytes, Archive<'a>>,
     pub proofs: Proofs,
     pub retired: bool,
 }
 impl History<'_> {
-    pub(super) fn signer(&self, grant: &HashBytes, right: u8) -> Option<&[u8]> {
-        if self.retired || !matches!(right, DOCUMENT | CHAT) {
-            return None;
-        }
-        if !self.delegated && right == DOCUMENT && self.heads.first() == Some(grant) {
-            return Some(self.owner);
-        }
-        let (rights, raw) = self.devices.get(grant)?;
-        (rights & right != 0).then_some(*raw)
-    }
-    // A2 routing only. Production materialization also needs provider input checks.
-    pub(super) fn a2(&self, j: &HashBytes) -> Option<&[u8]> {
-        let a = self.archives.get(j)?;
-        (!self.retired && a.format == A2).then_some(a.key)
-    }
     fn room(&self) -> bool {
-        let n = self.devices.len() + self.archives.len() + self.proofs.open_count();
-        self.devices.len() <= 8 && self.archives.len() <= 8 && room_to_close(self.pin.sequence, n)
+        room_to_close(self.pin.sequence, self.proofs.open_count())
     }
 }
 fn room_to_close(seq: u64, count: usize) -> bool {
@@ -161,6 +132,7 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         return None;
     }
     let mut state = History {
+        bundle,
         owner: raw,
         prefixes: vec![],
         heads: vec![],
@@ -170,16 +142,9 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
             sequence: 0,
             head: id.0,
         },
-        delegated: false,
         retired: false,
-        devices: BTreeMap::new(),
-        archives: BTreeMap::new(),
         proofs: Proofs::default(),
     };
-    // Retain used keys and commitments after withdrawal.
-    let mut signers = BTreeSet::from([raw]);
-    let mut recipients = BTreeSet::new();
-    let mut components = BTreeSet::new();
     let mut seen_heads = BTreeSet::new();
     while !rest.is_empty() {
         if state.retired || state.prefixes.len() == MAX_FRAMES {
@@ -200,57 +165,11 @@ pub(super) fn replay(bundle: &[u8]) -> Option<History<'_>> {
         }
         match op {
             1 if arg.is_empty() => {}
-            2 if frame.len() == DEVICE && matches!(arg[0], 1..=3) => {
-                let key = &arg[1..];
-                if !signers.insert(key)
-                    || Public::decode(&key.try_into().ok()?).encode().as_slice() != key
-                {
-                    return None;
-                }
-                state.delegated = true;
-                state.devices.insert(head, (arg[0], key));
-            }
             3 if arg.is_empty() => {
                 state.retired = true;
-                state.devices.clear();
-                state.archives.clear();
                 state.proofs.retire();
             }
             4 | 5 | 9 | 10 => state.proofs.apply(op, arg.try_into().ok()?)?,
-            6 => {
-                let g: HashBytes = arg.try_into().ok()?;
-                state.devices.remove(&g)?;
-                state.archives.retain(|_, a| a.custodian != g);
-            }
-            7 if arg.len() >= 50 && arg[0] != 0 => {
-                let format = arg[0];
-                let custodian: HashBytes = arg[1..49].try_into().ok()?;
-                let key = &arg[49..];
-                if (custodian != state.heads[0] && !state.devices.contains_key(&custodian))
-                    || !recipients.insert((format, key))
-                {
-                    return None;
-                }
-                if format == A2
-                    && (key.len() != 1216
-                        || !components.insert(&key[..1184])
-                        || !components.insert(&key[1184..]))
-                {
-                    return None;
-                }
-                state.archives.insert(
-                    head,
-                    Archive {
-                        format,
-                        custodian,
-                        key,
-                    },
-                );
-            }
-            8 => {
-                let j: HashBytes = arg.try_into().ok()?;
-                state.archives.remove(&j)?;
-            }
             _ => return None,
         }
         state.pin.sequence = next;
@@ -312,26 +231,26 @@ pub(super) fn issue(bundle: &[u8], owner: u8, op: u8, arg: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn swift_history_sizes_heads_and_grants() {
+fn swift_history_contains_only_public_statements() {
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
-    assert_eq!(bundle.len(), ENDS[10]);
+    assert_eq!(bundle.len(), ENDS[3]);
     assert_eq!(
-        (HEADER, TERMINAL, DEVICE, MAX_BUNDLE),
-        (2001, 3415, 5368, 5500881)
+        (HEADER, TERMINAL, PROOF, MAX_BUNDLE),
+        (2001, 3415, 3463, 3550065)
     );
     let mut last = None;
-    for n in 1..=11 {
+    for n in 1..=4 {
         let h = alice(&bundle, n);
         assert_eq!(h.pin.sequence, n as u64);
         assert_eq!(h.pin.head.as_slice(), bytes(&v["heads"][n - 1]));
         assert_eq!(h.owner, signing(1).encode().as_slice());
         assert_eq!(h.pin.id.as_slice(), bytes(&v["identity"]));
-        assert_eq!(h.retired, n == 11);
+        assert_eq!(h.retired, n == 4);
         if let Some(old) = last {
             assert_eq!(
                 compare(&old, &h),
-                if n == 11 {
+                if n == 4 {
                     Change::Retire
                 } else {
                     Change::Extension
@@ -399,6 +318,13 @@ fn signature_alone_cannot_authorize_bad_history() {
         (5, &[0; 48]),
         (9, &[1; 47]),
         (0xff, &[]),
+        // Former device and Archive operations remain invalid even when signed.
+        (2, &[1; 1953]),
+        (6, &[1; 48]),
+        (7, &[1; 1265]),
+        (8, &[1; 48]),
+        (2, &[2; 48]),
+        (7, &[7; 48]),
     ] {
         assert!(replay(&issue(start, 1, op, arg)).is_none());
     }
@@ -445,7 +371,7 @@ fn compare_verified_prefixes_not_randomized_signature_bytes() {
 fn a_longer_conflicting_chain_or_retirement_cannot_choose_a_fork() {
     let b = bytes(&fixtures()["contact"]);
     let fork = issue(&b[..CREATED_END], 1, 3, &[]);
-    for n in [2, 6, 11] {
+    for n in [2, 3, 4] {
         let a = alice(&b, n);
         let t = replay(&fork).unwrap();
         assert_eq!(compare(&a, &t), Change::Conflict);
@@ -460,9 +386,9 @@ fn every_open_capability_reserves_closure_space() {
     assert!(!room_to_close(1020, 4));
     assert!(!room_to_close(u64::MAX, 2));
     let b = bytes(&fixtures()["contact"]);
-    let mut h = alice(&b, 6); // two devices, two Archive grants, one introduction
+    let mut h = alice(&b, 2); // one active introduction
     h.proofs.apply(4, [1; 48]).unwrap();
-    h.pin.sequence = 1017;
+    h.pin.sequence = 1021;
     assert!(h.room());
     h.pin.sequence += 1;
     assert!(!h.room());
@@ -492,4 +418,78 @@ fn commitments_are_typed_and_never_recycled() {
         Some(ProofStatus::Withdrawn)
     );
     assert_eq!(p.open_count(), 0);
+}
+
+// Transfer optimization only. Reassemble the ordinary complete bundle.
+fn reconstruct<'a>(
+    prior: &[u8],
+    start: Checkpoint,
+    tail: &[u8],
+    expected: Checkpoint,
+    staged: &'a mut Vec<u8>,
+) -> Option<History<'a>> {
+    if tail.is_empty()
+        || prior.len().checked_add(tail.len())? > MAX_BUNDLE
+        || !staged.is_empty()
+        || replay(prior)?.pin != start
+    {
+        return None;
+    }
+    staged.extend(prior);
+    staged.extend(tail);
+    let h = replay(staged)?;
+    (h.pin == expected).then_some(h)
+}
+#[test]
+fn verified_public_contact_intervals_reconstruct_the_same_state() {
+    let v = fixtures();
+    let all = bytes(&v["contact"]);
+    let mut n = 0;
+    for (i, &start) in ENDS.iter().enumerate() {
+        let prior = &all[..start];
+        let initial = alice(&all, i + 1);
+        for (j, &end) in ENDS.iter().enumerate().skip(i + 1) {
+            let mut staged = vec![];
+            let actual = alice(&all, j + 1);
+            let h = reconstruct(
+                prior,
+                initial.pin,
+                &all[start..end],
+                actual.pin,
+                &mut staged,
+            )
+            .unwrap();
+            assert_eq!(compare(&h, &actual), Change::Identical);
+            assert_eq!(h.proofs, actual.proofs);
+            assert_eq!(h.retired, actual.retired);
+            assert_eq!(h.heads, actual.heads);
+            n += 1;
+        }
+    }
+    assert_eq!(n, 6);
+}
+#[test]
+fn compare_the_result_and_retain_existing_pins_and_conflicts() {
+    let all = bytes(&fixtures()["contact"]);
+    let before = alice(&all, 1);
+    let end = alice(&all, 3).pin;
+    let prefix = &all[..ENDS[0]];
+    let tail = &all[ENDS[0]..ENDS[2]];
+    let mut wrong = before.pin;
+    wrong.sequence += 1;
+    assert!(reconstruct(prefix, wrong, tail, end, &mut vec![]).is_none());
+    let mut wrong = before.pin;
+    wrong.head = [0; 48];
+    assert!(reconstruct(prefix, wrong, tail, end, &mut vec![]).is_none());
+    // A valid prefix still cannot satisfy an exact request through entry three.
+    assert!(reconstruct(prefix, before.pin, &all[ENDS[0]..ENDS[1]], end, &mut vec![]).is_none());
+    assert!(reconstruct(prefix, before.pin, &tail[1..], end, &mut vec![]).is_none());
+    let mut staged = vec![];
+    let updated = reconstruct(prefix, before.pin, tail, end, &mut staged).unwrap();
+    assert_eq!(compare(&alice(&all, 4), &updated), Change::Older);
+    let competing = issue(prefix, 1, 0x03, &[]);
+    assert_eq!(
+        compare(&replay(&competing).unwrap(), &updated),
+        Change::Conflict
+    );
 }

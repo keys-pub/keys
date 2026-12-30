@@ -178,12 +178,18 @@ pub fn advertise(probe: &[u8], history: &[Point], verified: &Inventory) -> Optio
     {
         return None;
     }
-    let tip = history.last()?;
-    let points = if &announced == tip {
-        std::slice::from_ref(tip)
-    } else {
-        history
-    };
+    // Validate the complete permitted interval before omitting a prefix.
+    // The caller also verifies the parent links and allowable recipients.
+    let mut previous: Option<u64> = None;
+    for p in history {
+        let epoch = u64::from_be_bytes(p[..8].try_into().ok()?);
+        if epoch == 0 || previous.is_some_and(|v| v.checked_add(1) != Some(epoch)) {
+            return None;
+        }
+        previous = Some(epoch);
+    }
+    let first = history.iter().position(|p| p == &announced).unwrap_or(0);
+    let points = &history[first..];
     let mut out = (points.len() as u16).to_be_bytes().to_vec();
     for point in points {
         out.extend(point);

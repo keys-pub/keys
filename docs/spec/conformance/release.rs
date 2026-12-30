@@ -92,6 +92,28 @@ struct Approval {
     output: Output,
 }
 
+// Single and multiple recipients share one installed transition. Retain one
+// distinct slot and independent delivery status per accepted target.
+#[derive(Clone)]
+struct Slots {
+    transition: Candidate,
+    entries: BTreeMap<E, Id>,
+}
+impl Slots {
+    fn checked(transition: Candidate, slots: &[(E, Id)]) -> Option<Self> {
+        let expected = transition.change.destinations();
+        let entries: BTreeMap<_, _> = slots.iter().copied().collect();
+        (!expected.is_empty()
+            && slots.len() == expected.len()
+            && entries.keys().eq(expected)
+            && entries.values().collect::<BTreeSet<_>>().len() == slots.len())
+        .then_some(Self {
+            transition,
+            entries,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct State {
     installed: Vec<Candidate>,
@@ -104,11 +126,10 @@ struct State {
     contact_revision: u64,
     // A durable record includes the exact result, approved destination and
     // sealed output. A restored UI handle is never the record.
-    queued: Option<Approval>,
-    held: Option<(Candidate, E, Id)>,
+    queued: BTreeMap<(E, Id), (Approval, bool)>,
+    held: Option<Slots>,
     missing: BTreeSet<Id>,
     disputed: bool,
-    delivered: bool,
 }
 impl State {
     // A hold can end without a new MLS point. Its earlier approvals stay
@@ -142,19 +163,23 @@ impl State {
             contact_revision: self.contact_revision,
             output,
         };
-        self.queued = Some(a.clone());
-        self.delivered = false;
+        self.queued
+            .insert((output.destination, output.bytes), (a.clone(), false));
         a
     }
 
     // Called for initial release, subsequent destinations, and every retry.
     // A real adapter must serialize this decision with the durable outbox.
     fn release(&mut self, a: &Approval, session: u64, retry: bool, now: Option<u64>) -> bool {
-        if self.queued.as_ref() != Some(a)
+        let key = (a.output.destination, a.output.bytes);
+        let Some((approved, delivered)) = self.queued.get(&key) else {
+            return false;
+        };
+        if approved != a
             || self.session != Some(session)
             || a.contact_revision != self.contact_revision
             || a.decision_revision != self.decision_revision
-            || self.delivered != retry
+            || *delivered != retry
             || self.disputed
             || !self.missing.is_empty()
             || !permits(&self.policy, &a.dependencies)
@@ -176,17 +201,26 @@ impl State {
         {
             return false;
         }
+        if matches!(o.purpose, Use::Message | Use::Blob { .. })
+            && !crate::chat::content_allowed(
+                1,
+                &ADMINS,
+                &p.remaining.iter().copied().collect::<Vec<_>>(),
+            )
+        {
+            return false;
+        }
         let fresh = |expiry| now.is_some_and(|t| t < expiry);
         let allowed = match o.purpose {
             Use::Welcome { slot, expires } => {
                 fresh(expires)
-                    && self.held.is_some_and(|(c, e, id)| {
+                    && self.held.as_ref().is_some_and(|held| {
+                        let c = held.transition;
                         c.author == o.author
-                            && e == o.destination
-                            && slot == id
+                            && held.entries.get(&o.destination) == Some(&slot)
                             && self.installed.last() == Some(&c)
                             && advance(c) == Some(p.preferred)
-                            && matches!(c.change,Add(x)|Repair(x) if x==e)
+                            && c.change.destinations().contains(&o.destination)
                     })
             }
             Use::Message => o.author != o.destination,
@@ -199,9 +233,10 @@ impl State {
             }
         };
         if allowed {
-            self.delivered = true;
             if matches!(o.purpose, Use::Save { .. }) {
-                self.queued = None;
+                self.queued.remove(&key);
+            } else {
+                self.queued.get_mut(&key).unwrap().1 = true;
             }
         }
         allowed
@@ -219,13 +254,13 @@ fn ready() -> State {
     round.observe(add);
     let Decision::Install {
         selected,
-        held_welcome: Some(e),
+        held_welcomes,
         ..
     } = round.finish(true)
     else {
         panic!()
     };
-    assert_eq!((*selected, e), (add, EVE));
+    assert_eq!((*selected, held_welcomes), (add, Roster::from([EVE])));
     view.observe(add).unwrap();
     State {
         installed: vec![REMOVE, add],
@@ -236,11 +271,10 @@ fn ready() -> State {
         session: Some(7),
         decision_revision: 3,
         contact_revision: 4,
-        queued: None,
-        held: Some((*selected, e, [9; 48])),
+        queued: BTreeMap::new(),
+        held: Slots::checked(*selected, &[(EVE, [9; 48])]),
         missing: BTreeSet::new(),
         disputed: false,
-        delivered: false,
     }
 }
 
@@ -291,8 +325,8 @@ fn one_gate_checks_same_tip_decisions_before_each_handoff_and_retry() {
                         unit.set_blocked(true);
                         unit.set_blocked(false);
                     }
-                    8 => t.queued.as_mut().unwrap().output.destination = AP,
-                    _ => t.queued.as_mut().unwrap().output.bytes = [4; 48],
+                    8 => t.queued.values_mut().next().unwrap().0.output.destination = AP,
+                    _ => t.queued.values_mut().next().unwrap().0.output.bytes = [4; 48],
                 }
                 assert!(!t.release(&approved, 7, retry, Some(299)));
                 // A new local login never removes a substantive hold.
@@ -373,7 +407,6 @@ fn saved_files_stay_private_to_the_original_membership() {
     });
     assert!(old.release(&sent, 7, false, Some(199)));
     s.queued = old.queued;
-    s.delivered = true;
     assert!(!s.release(&sent, 7, true, Some(199)));
 
     // A local save is separately approved. The new member never qualified.
@@ -420,7 +453,7 @@ fn new_observers_can_only_share_a_proven_interval_with_every_reader() {
     assert_eq!(view.current[&EVE], Start::Admitted(start));
     let people = Roster::from([BOB, EVE]);
     assert!(!view.covers(BASE, &people));
-    let update = change(start, AM, Repair(BOB), 124);
+    let update = change(start, AM, Repair(&[BOB]), 124);
     view.observe(update).unwrap();
     assert!(view.covers(start, &people));
     assert!(!view.covers(
@@ -443,4 +476,151 @@ fn new_observers_can_only_share_a_proven_interval_with_every_reader() {
     assert!(!view.covers(start, &people));
     assert!(view.covers(advance(rejoin).unwrap(), &people));
     assert!(!view.covers(advance(rejoin).unwrap(), &readers));
+}
+
+#[test]
+fn the_last_two_leaves_can_belong_to_one_person() {
+    let mut s = ready();
+    let at = *s.view.points.last().unwrap();
+    let last = change(at, AM, Evict(&[BOB.owner, DAN.owner, EVE.owner]), 202);
+    s.view.observe(last).unwrap();
+    s.installed.push(last);
+    s.held = None;
+    let result = plan(&[path(&s.installed)], &s.withdrawn, &s.ledger).unwrap();
+    s.ledger.settled = result.settled;
+    assert_eq!(result.remaining, Roster::from([AM, AP]));
+    let count = result
+        .remaining
+        .iter()
+        .map(|e| e.owner)
+        .collect::<BTreeSet<_>>()
+        .len();
+    assert_eq!(count, 1);
+    assert!(result.has_admin && result.outstanding.is_empty());
+    for purpose in [Use::Message, Use::Blob { expires: 300 }] {
+        let mut s = s.clone();
+        let a = s.stage(Output {
+            purpose,
+            bytes: [73; 48],
+            author: AM,
+            destination: AP,
+        });
+        let allowed = s.release(&a, 7, false, Some(299));
+        let retry = s.release(&a, 7, true, Some(299));
+        assert!(!allowed && !retry);
+        // Even a pending retry with a previous handoff marker needs the check.
+        s.queued
+            .get_mut(&(a.output.destination, a.output.bytes))
+            .unwrap()
+            .1 = true;
+        assert!(!s.release(&a, 7, true, Some(299)));
+    }
+    let save = s.stage(Output {
+        purpose: Use::Save {
+            received: at,
+            expires: 300,
+        },
+        author: AM,
+        destination: AM,
+        bytes: [90; 48],
+    });
+    assert!(s.release(&save, 7, false, Some(299)));
+    // Case-specific readmission decision is supplied only after settlement.
+    // It includes explicit approval to restore Bob's administrator role.
+    let back = change(advance(last).unwrap(), AM, Add(BOB), 203);
+    s.ledger.returns.insert((BOB, advance(back).unwrap()));
+    s.view.observe(back).unwrap();
+    s.installed.push(back);
+    s.held = Slots::checked(back, &[(BOB, [25; 48])]);
+    s.decision_revision += 1;
+    let invite = s.stage(Output {
+        purpose: Use::Welcome {
+            slot: [25; 48],
+            expires: 300,
+        },
+        author: AM,
+        destination: BOB,
+        bytes: [77; 48],
+    });
+    assert!(s.release(&invite, 7, false, Some(299)));
+    let send = s.stage(Output {
+        purpose: Use::Message,
+        author: AM,
+        destination: BOB,
+        bytes: [78; 48],
+    });
+    assert!(s.release(&send, 7, false, Some(299)));
+}
+
+#[test]
+fn a_welcome_and_a_send_have_different_eligibility() {
+    let mut s = ready();
+    assert!(s.held.is_some());
+    let a = s.stage(Output {
+        purpose: Use::Welcome {
+            slot: [9; 48],
+            expires: 300,
+        },
+        bytes: [74; 48],
+        author: AM,
+        destination: EVE,
+    });
+    assert!(s.release(&a, 7, false, Some(299)));
+    // Control. A clean multi-owner audience can also exchange content.
+    let b = s.stage(Output {
+        purpose: Use::Message,
+        bytes: [75; 48],
+        author: AM,
+        destination: AP,
+    });
+    assert!(s.release(&b, 7, false, Some(299)));
+}
+
+#[test]
+fn one_repair_has_independent_slots_approvals_and_retry_state() {
+    let mut s = ready();
+    let at = *s.view.points.last().unwrap();
+    let batch = change(at, AM, Repair(&[AP, BOB]), 212);
+    let mut round = Round::new(AM);
+    round.parent = at;
+    round.roster = s.view.current.keys().copied().collect();
+    round.observe(batch);
+    let Decision::Install {
+        selected,
+        held_welcomes,
+        unresolved_removal: false,
+    } = round.finish(true)
+    else {
+        panic!()
+    };
+    assert_eq!(held_welcomes, Roster::from([AP, BOB]));
+    let x = (AP, [18; 48]);
+    let y = (BOB, [19; 48]);
+    assert!(Slots::checked(*selected, &[x]).is_none());
+    for bad in [x, (BOB, x.1), (DAN, y.1)] {
+        assert!(Slots::checked(*selected, &[x, bad]).is_none());
+    }
+    s.installed.push(*selected);
+    s.view.observe(batch).unwrap();
+    s.held = Slots::checked(*selected, &[x, y]);
+    let output = |(destination, slot), bytes| Output {
+        purpose: Use::Welcome { slot, expires: 300 },
+        bytes: [bytes; 48],
+        author: AM,
+        destination,
+    };
+    let wrong = s.stage(output((BOB, x.1), 25));
+    assert!(!s.release(&wrong, 7, false, Some(260)));
+    let a = s.stage(output(x, 26));
+    let b = s.stage(output(y, 27));
+    assert!(s.release(&a, 7, false, Some(260)));
+    let mut t = s.restart();
+    t.session = Some(8);
+    assert!(!t.release(&a, 8, false, Some(261)));
+    assert!(!t.release(&b, 8, true, Some(261)));
+    assert!(t.clone().release(&a, 8, true, Some(261)));
+    assert!(t.clone().release(&b, 8, false, Some(261)));
+    t.withdrawn.insert(BOB);
+    assert!(!t.release(&a, 8, true, Some(262)));
+    assert!(!t.release(&b, 8, false, Some(262)));
 }

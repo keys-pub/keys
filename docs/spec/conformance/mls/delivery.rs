@@ -182,6 +182,16 @@ fn newer_member_can_sponsor_from_a_shared_point() {
 // One installed expulsion has a single signed action and two owner outcomes.
 #[test]
 fn one_installed_eviction_can_cover_two_owners() {
+    two_removes(false);
+}
+
+#[test]
+fn one_prune_can_remove_two_independently_withdrawn_devices() {
+    // The private authority tests cover verification of each withdrawal.
+    two_removes(true);
+}
+
+fn two_removes(prune: bool) {
     let members = parties::<4>();
     let [a, b, c, d] = &members;
     let p = &a.provider;
@@ -235,16 +245,32 @@ fn one_installed_eviction_can_cover_two_owners() {
     let mut before = [cg.own_leaf_index(), dg.own_leaf_index()];
     before.sort_by_key(|i| i.u32());
     let anchor = Parent::from(&ag);
-    let signer = Capture::new(a.leaf.signer(p.crypto()), &anchor, ag.own_leaf_index());
-    let (out, no_welcome) = stage(&mut ag, p, &signer, Change::Evict(&before));
+    // Only Evict yields a transferable MLS expulsion proof. A Prune
+    // is justified by the separate owner-signed private withdrawal.
+    let evidence =
+        (!prune).then(|| Capture::new(a.leaf.signer(p.crypto()), &anchor, ag.own_leaf_index()));
+    let (out, no_welcome) = if let Some(signer) = &evidence {
+        stage(&mut ag, p, signer, Change::Evict(&before))
+    } else {
+        stage(
+            &mut ag,
+            p,
+            &a.leaf.signer(p.crypto()),
+            Change::Prune(&before),
+        )
+    };
     assert!(no_welcome.is_none());
     let pending = ag.pending_commit().unwrap();
     assert_eq!(pending.remove_proposals().count(), 2);
     ag.merge_pending_commit(p).unwrap();
     step(&b.provider, &mut bg, &out);
     equal(&ag, &bg);
-    let (_, targets) = signer.finish(&ag, &bg, [&a.e, &b.e], Some(point(&ag).try_into().unwrap()));
-    assert_eq!(targets, before);
+    assert_eq!(ag.epoch().as_u64(), 2);
+    if let Some(signer) = evidence {
+        let (_, targets) =
+            signer.finish(&ag, &bg, [&a.e, &b.e], Some(point(&ag).try_into().unwrap()));
+        assert_eq!(targets, before);
+    }
     for (e, g) in [(c, &mut cg), (d, &mut dg)] {
         let r = g.process_message(&e.provider, decode(&out)).unwrap();
         let ProcessedMessageContent::StagedCommitMessage(sc) = r.into_content() else {
@@ -259,7 +285,7 @@ fn one_installed_eviction_can_cover_two_owners() {
         .create_message(p, &a.leaf.signer(p.crypto()), &text)
         .unwrap();
     deliver(&b.provider, &mut bg, &payload, &text);
-    println!("Four owners. One Evict with two Removes. Both affected members observed their own exclusion. A and B agree at 2 and exchanged a message. The two survivors checked the same signed evidence.");
+    println!("Two removals. Both affected members observed their own exclusion. The survivors agree at 2 and exchanged a message.");
 }
 
 // Supplied application decisions: an authenticated current direct route,

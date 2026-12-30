@@ -55,49 +55,78 @@ fn both_roles_use_fresh_signing_randomness_and_propagate_failure() {
 // The protected store and compare-and-set below are assumptions to test on
 // hardware. A restored journal cannot replace the store. Equality models
 // authentication of the entire entry, including its exact signed bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    PublicHistory,
+    Permission,
+}
+use Purpose::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     instance: u64,
     revision: u64,
     history: Vec<u8>,
-    reserved: Option<Vec<u8>>,
+    private: Vec<Vec<u8>>,
+    reserved: Option<(Purpose, Vec<u8>)>,
 }
 impl Entry {
-    fn stage(&self, p: &[u8]) -> Option<Self> {
+    fn authority(&self) -> Option<permissions::Authority<'_>> {
+        let mut known = permissions::Authority::new(history::replay(&self.history)?);
+        for f in &self.private {
+            known.import(f)?;
+        }
+        Some(known)
+    }
+    fn stage(&self, purpose: Purpose, p: &[u8]) -> Option<Self> {
         let prior = history::replay(&self.history)?;
         if prior.retired
             || self.reserved.is_some()
-            || !p.starts_with(
-                &[
-                    prior.pin.id.as_slice(),
-                    &[I2],
-                    &(prior.pin.sequence + 1).to_be_bytes(),
-                    &prior.pin.head,
-                ]
-                .concat(),
-            )
+            || match purpose {
+                Permission => !self.authority()?.prepare(p),
+                PublicHistory => !p.starts_with(
+                    &[
+                        prior.pin.id.as_slice(),
+                        &[I2],
+                        &(prior.pin.sequence + 1).to_be_bytes(),
+                        &prior.pin.head,
+                    ]
+                    .concat(),
+                ),
+            }
         {
             return None;
         }
         Some(Self {
             revision: self.revision.checked_add(1)?,
-            reserved: Some(p.into()),
+            reserved: Some((purpose, p.into())),
             ..self.clone()
         })
     }
     fn finish(&self, signed: &[u8]) -> Option<Self> {
-        let p = self.reserved.as_deref()?;
+        let (purpose, p) = self.reserved.as_ref()?;
         if signed.len() != p.len() + SIG || !signed.starts_with(p) {
             return None;
         }
-        let chain = history::append(&self.history, signed);
-        history::replay(&chain)?;
-        Some(Self {
-            instance: self.instance,
+        let mut done = Self {
             revision: self.revision.checked_add(1)?,
-            history: chain,
             reserved: None,
-        })
+            ..self.clone()
+        };
+        match purpose {
+            PublicHistory => {
+                done.history = history::append(&self.history, signed);
+                history::replay(&done.history)?;
+            }
+            Permission => {
+                let mut known = self.authority()?;
+                if !known.prepare(p) {
+                    return None;
+                }
+                known.import(signed)?;
+                done.private.push(signed.to_vec());
+            }
+        }
+        Some(done)
     }
 }
 
@@ -113,8 +142,13 @@ impl Anchor {
     fn advance(&mut self, from: &Entry, to: &Entry) -> Option<()> {
         self.resume(from)?;
         let expected = match &to.reserved {
-            Some(p) => from.stage(p)?,
-            None => from.finish(to.history.strip_prefix(from.history.as_slice())?.get(2..)?)?,
+            Some((purpose, p)) => from.stage(*purpose, p)?,
+            None => match from.reserved.as_ref()?.0 {
+                PublicHistory => {
+                    from.finish(to.history.strip_prefix(from.history.as_slice())?.get(2..)?)?
+                }
+                Permission => from.finish(to.private.last()?)?,
+            },
         };
         if &expected != to {
             return None;
@@ -122,9 +156,14 @@ impl Anchor {
         self.current = expected;
         Some(())
     }
-    fn authorize<'a>(&self, journal: &'a Entry, approved: &[u8]) -> Option<&'a [u8]> {
-        let p = self.resume(journal)?.reserved.as_deref()?;
-        (p == approved).then_some(p)
+    fn authorize<'a>(
+        &self,
+        journal: &'a Entry,
+        purpose: Purpose,
+        approved: &[u8],
+    ) -> Option<&'a [u8]> {
+        let (role, p) = self.resume(journal)?.reserved.as_ref()?;
+        (*role == purpose && p == approved).then_some(p)
     }
     fn export<'a>(&self, journal: &'a Entry) -> Option<&'a [u8]> {
         self.resume(journal)?
@@ -137,41 +176,41 @@ impl Anchor {
 #[test]
 fn restart_before_and_after_the_withdrawal_cannot_sign_a_sibling() {
     let raw = bytes(&fixtures()["contact"]);
-    let base = history::ENDS[5]; // Two devices. The next event closes the Mac.
+    let base = history::ENDS[1]; // The next public event withdraws the introduction.
     let ready = Entry {
         instance: 42,
         revision: 12,
         history: raw[..base].to_vec(),
+        private: vec![],
         reserved: None,
     };
     let mut a = Anchor {
         current: ready.clone(),
         exclusive: true,
     };
-    let frame = &raw[base + 2..history::ENDS[6]];
+    let frame = &raw[base + 2..history::ENDS[2]];
     let p = &frame[..frame.len() - SIG];
     let mut sibling = p.to_vec();
-    sibling[105] = 4; // Claim instead of RevokeDevice
-    let r = ready.stage(p).unwrap();
-    let other = ready.stage(&sibling).unwrap();
-    assert!(a.authorize(&r, p).is_none()); // staged but unreserved
+    sibling[105] = 4; // A different public operation
+    let r = ready.stage(PublicHistory, p).unwrap();
+    let other = ready.stage(PublicHistory, &sibling).unwrap();
+    assert!(a.authorize(&r, PublicHistory, p).is_none()); // staged but unreserved
     a.advance(&ready, &r).unwrap();
     assert!(a.advance(&ready, &other).is_none());
     assert!(a.export(&ready).is_none());
-    assert!(a.authorize(&other, &sibling).is_none());
-    assert!(a.authorize(&r, &sibling).is_none());
-    assert_eq!(a.authorize(&r, p), Some(p));
+    assert!(a.authorize(&other, PublicHistory, &sibling).is_none());
+    assert!(a.authorize(&r, PublicHistory, &sibling).is_none());
+    assert_eq!(a.authorize(&r, PublicHistory, p), Some(p));
     assert!(r.finish(&sign_test(1, "history", &sibling)).is_none());
     let done = r.finish(frame).unwrap(); // signed but still private
     assert!(a.export(&done).is_none());
     assert!(a.export(&r).is_none());
     a.advance(&r, &done).unwrap();
-    assert!(a.authorize(&r, p).is_none());
+    assert!(a.authorize(&r, PublicHistory, p).is_none());
     assert!(a.export(&ready).is_none());
-    assert_eq!(a.export(&done), Some(&raw[..history::ENDS[6]]));
+    assert_eq!(a.export(&done), Some(&raw[..history::ENDS[2]]));
     let latest = history::replay(a.export(&done).unwrap()).unwrap();
-    assert!(latest.signer(&latest.heads[1], history::CHAT).is_none());
-    assert!(latest.signer(&latest.heads[2], history::CHAT).is_some());
+    assert_eq!(latest.pin.sequence, 3);
     for stale in [
         Entry {
             instance: 41,
@@ -192,4 +231,68 @@ fn restart_before_and_after_the_withdrawal_cannot_sign_a_sibling() {
     }
     .finish(frame)
     .is_none());
+}
+
+#[test]
+fn private_changes_use_the_same_protected_revision_even_with_an_identical_contact() {
+    use permissions::{record, reference, CHAT};
+    let v = fixtures();
+    let raw = bytes(&v["contact"]);
+    let ready = Entry {
+        instance: 21,
+        revision: 5,
+        history: raw[..history::CREATED_END].to_vec(),
+        private: vec![],
+        reserved: None,
+    };
+    let mut a = Anchor {
+        current: ready.clone(),
+        exclusive: true,
+    };
+    let mut latest = ready.clone();
+    let mut held = None;
+    for name in ["mac", "linked", "withdrawMac"] {
+        let bytes = record(&v, name);
+        let p = &bytes[..bytes.len() - SIG];
+        let staged = latest.stage(Permission, p).unwrap();
+        assert!(latest.stage(PublicHistory, p).is_none());
+        assert!(a.authorize(&staged, Permission, p).is_none());
+        a.advance(&latest, &staged).unwrap();
+        assert!(a.authorize(&staged, PublicHistory, p).is_none());
+        assert_eq!(a.authorize(&staged, Permission, p), Some(p));
+        assert!(staged.finish(&sign_test(1, "history", p)).is_none());
+        let next = staged.finish(&bytes).unwrap();
+        assert!(a.export(&next).is_none());
+        a.advance(&staged, &next).unwrap();
+        assert_eq!(a.export(&next), Some(ready.history.as_slice()));
+        assert!(a.export(&latest).is_none());
+        latest = next;
+        if name == "linked" {
+            held = Some(latest.clone());
+        }
+    }
+    let stale = held.unwrap();
+    let g = reference(&v, "mac");
+    let j = reference(&v, "linked");
+    assert_eq!(latest.history, stale.history);
+    assert!(stale.authority().unwrap().signer(&g, CHAT).is_some());
+    assert!(stale.authority().unwrap().a2(&j).is_some());
+    assert!(latest.authority().unwrap().signer(&g, CHAT).is_none());
+    assert!(latest.authority().unwrap().a2(&j).is_none());
+    assert!(a.resume(&stale).is_none());
+    assert!(a
+        .resume(&Entry {
+            revision: latest.revision,
+            ..stale
+        })
+        .is_none());
+    assert!(a.resume(&latest).is_some());
+    let public = history::issue(&latest.history, 1, 3, &[]);
+    let retire = &public[latest.history.len() + 2..];
+    let staged = latest
+        .stage(PublicHistory, &retire[..retire.len() - SIG])
+        .unwrap();
+    let retired = staged.finish(retire).unwrap();
+    assert_eq!(retired.private, latest.private);
+    assert!(retired.authority().unwrap().contact.retired);
 }

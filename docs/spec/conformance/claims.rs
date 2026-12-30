@@ -9,7 +9,7 @@ use serde_json::json;
 const MIN_FULL: usize = text_size(CREATED_END);
 const MAX_FULL: usize = text_size(MAX_BUNDLE);
 const MAX_OPENING: usize = 287;
-const MAX_POST: usize = 7 * 1024 * 1024;
+const MAX_POST: usize = 17 + MAX_FULL + 1 + (MAX_OPENING * 4).div_ceil(3) + 2;
 const MAX_GIST_FILE: usize = 1_000_000;
 const PART: usize = MAX_GIST_FILE - 2; // allow an editor to append CRLF
 const MAX_PARTS: usize = MAX_POST.div_ceil(PART);
@@ -41,35 +41,22 @@ fn with_full<T>(text: &str, inspect: impl FnOnce(&History) -> Option<T>) -> Opti
 }
 
 #[test]
-fn full_contact_reconstructs_independent_keys_offline() {
-    assert_eq!((MIN_FULL, MAX_FULL), (7249, 7334533));
+fn full_contact_contains_only_the_owner_and_public_history() {
+    assert_eq!((MIN_FULL, MAX_FULL), (7249, 4733445));
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
     let first = full(&bundle[..CREATED_END]);
     let second = full(&bundle[..history::ENDS[1]]);
-    assert_eq!(second.len(), 14409);
+    assert_eq!(second.len(), 11869);
     assert_eq!(first[..88], second[..88]);
     assert_ne!(first, second);
-    for n in 1..=11 {
+    for n in 1..=4 {
         let text = full(&bundle[..history::ENDS[n - 1]]);
         assert_eq!(first[..88], text[..88]);
         with_full(&text, |h| {
             assert_eq!(h.owner, signing(1).encode().as_slice());
             assert_eq!(h.pin.sequence, n as u64);
-            if (4..=6).contains(&n) {
-                assert_eq!(
-                    h.signer(&h.heads[1], history::DOCUMENT)?,
-                    signing(4).encode().as_slice()
-                );
-                assert_eq!(
-                    h.a2(&h.heads[3])?,
-                    Wing::sk_to_pk(&wing(5)).to_bytes().as_slice()
-                );
-            }
-            if n >= 7 {
-                assert!(h.signer(&h.heads[1], history::DOCUMENT).is_none());
-                assert!(h.a2(&h.heads[3]).is_none());
-            }
+            assert_eq!(full(h.bundle), text);
             Some(())
         })
         .unwrap();
@@ -327,8 +314,8 @@ fn snippet(id: u64, before: &Value, after: &Value) -> Option<Site> {
     (read(after)? == initial).then_some(initial.0)
 }
 
-// Cumulative signed history sizes for the eight Swift records.
-pub(super) const ENDS: [usize; 8] = [5418, 8883, 12348, 15813, 21183, 24648, 28113, 31530];
+// Seven public events, independent of the owner's private permissions.
+pub(super) const ENDS: [usize; 7] = [5418, 8883, 12348, 15813, 19278, 22743, 26160];
 
 fn examples() -> (Vec<u8>, [Vec<u8>; 4]) {
     let v = fixtures();
@@ -343,28 +330,52 @@ const USER: u64 = 9_007_199_254_740_993;
 const GIST: &str = "abababababababababababababababab";
 
 #[test]
-fn claims_do_not_delegate_or_reinstate_document_signing() {
+fn private_grants_and_withdrawals_never_change_a_contact_or_site_post() {
+    use permissions::{statement, Authority, CHAT, DOCUMENT};
     let (bundle, openings) = examples();
-    let site = Site::Https("example.org".into());
-    let direct = replay(&bundle[..ENDS[3]]).unwrap();
-    let granted = replay(&bundle[..ENDS[4]]).unwrap();
-    let withdrawn = replay(&bundle[..ENDS[5]]).unwrap();
-    assert_eq!(
-        direct.signer(&direct.heads[0], history::DOCUMENT),
-        Some(direct.owner)
+    let public = &bundle[..ENDS[3]];
+    let mut state = Authority::new(replay(public).unwrap());
+    let original = post(public, &openings[0]);
+    let pin = state.contact.pin;
+    let grant = statement(40, 1, &[&[3][..], signing(43).encode().as_slice()].concat());
+    let id = hash(&input("grant", &grant[..grant.len() - SIG]));
+    let archive = statement(
+        40,
+        2,
+        &[
+            &[A2][..],
+            &id,
+            Wing::sk_to_pk(&wing(90)).to_bytes().as_slice(),
+        ]
+        .concat(),
     );
-    assert_eq!(direct.signer(&direct.heads[0], history::CHAT), None);
-    for h in [&granted, &withdrawn] {
-        assert_eq!(h.signer(&direct.heads[0], history::DOCUMENT), None);
+    let recipient = hash(&input("grant", &archive[..archive.len() - SIG]));
+    assert_eq!(state.signer(&id, CHAT), None);
+    for (step, frame) in [
+        grant,
+        archive,
+        statement(40, 3, &id),
+        statement(40, 3, &recipient),
+    ]
+    .iter()
+    .enumerate()
+    {
+        state.import(frame).unwrap();
+        assert_eq!(state.signer(&id, CHAT).is_some(), step < 2);
+        assert_eq!(state.a2(&recipient).is_some(), step == 1);
         assert_eq!(
-            h.signer(&granted.pin.head, history::CHAT),
-            Some(signing(43).encode().as_slice())
+            state.signer(&state.contact.heads[0], DOCUMENT),
+            Some(state.contact.owner)
         );
-        let text = post(&bundle[..ENDS[3]], &openings[2]);
-        assert_eq!(
-            check(&text, Some(h), Some(&site)),
-            Some((Status::Active, Some(true)))
-        );
+        assert_eq!(state.contact.pin, pin);
+        assert_eq!(state.contact.bundle, public);
+        assert_eq!(post(state.contact.bundle, &openings[0]), original);
+        // A fresh reader of a public post alone has no device authority.
+        assert_eq!(check(&original, None, None), Some((Status::Active, None)));
+        assert!(Authority::new(replay(public).unwrap())
+            .signer(&id, CHAT)
+            .is_none());
+        assert!(replay(&append(public, frame)).is_none());
     }
 }
 
@@ -461,22 +472,20 @@ fn gitlab_and_host_have_distinct_observations() {
 #[test]
 fn a_stale_or_reissued_post_cannot_undo_a_withdrawal() {
     let (bundle, openings) = examples();
-    assert_eq!(bundle.len(), ENDS[7]);
+    assert_eq!(bundle.len(), ENDS[6]);
     let states = ENDS.map(|end| replay(&bundle[..end]).unwrap());
-    let [created, claimed, _, all, enrolled, withdrawn, reissued, retired] = &states;
+    let [created, claimed, _, all, withdrawn, reissued, retired] = &states;
     assert_eq!(compare(created, all), Change::Extension);
-    assert!(!all.delegated);
     assert_ne!(created.pin, all.pin);
     assert_eq!(compare(all, withdrawn), Change::Extension);
-    assert_eq!(compare(enrolled, reissued), Change::Extension);
+    assert_eq!(compare(all, reissued), Change::Extension);
     assert_eq!(compare(claimed, retired), Change::Retire);
-    assert_eq!(reissued.devices, enrolled.devices);
     let old = post(&bundle[..ENDS[1]], &openings[0]);
-    let notice = post(&bundle[..ENDS[5]], &openings[0]);
-    let fresh = post(&bundle[..ENDS[6]], &openings[3]);
+    let notice = post(&bundle[..ENDS[4]], &openings[0]);
+    let fresh = post(&bundle[..ENDS[5]], &openings[3]);
     let site = Site::GitHub(USER, "alice".into(), GIST.into());
     let matched = Some((Status::Active, Some(true)));
-    assert_eq!(check(&old, Some(enrolled), Some(&site)), matched);
+    assert_eq!(check(&old, Some(all), Some(&site)), matched);
     assert_eq!(
         check(&notice, Some(claimed), None),
         Some((Status::Revoked, None))
@@ -514,7 +523,7 @@ fn a_valid_owner_signature_still_requires_a_valid_claim_transition() {
         .concat();
         append(base, &sign_test(40, "history", &p))
     };
-    for (step, op) in [(1, 5), (2, 4), (6, 5), (6, 4), (8, 4)] {
+    for (step, op) in [(1, 5), (2, 4), (5, 5), (5, 4), (7, 4)] {
         assert!(replay(&issue(step, op, &c)).is_none());
     }
     let foreign = commitment(&identity_id(&signing(1)).0, &openings[0]);
@@ -639,12 +648,12 @@ fn published(line: &str) -> Value {
 }
 
 #[test]
-fn one_gist_covers_the_largest_possible_claim_in_eight_files() {
+fn one_gist_covers_the_largest_possible_claim_in_five_files() {
     assert_eq!(text_size(CREATED_END + 214 * 3465), 995929);
     assert_eq!(text_size(CREATED_END + 215 * 3465), 1000549);
     let upper = MARKER.len() + MAX_FULL + 1 + (4 * MAX_OPENING).div_ceil(3);
     assert!(upper + 2 <= MAX_POST);
-    assert_eq!(upper.div_ceil(PART), 8);
+    assert_eq!(upper.div_ceil(PART), 5);
     for len in [PART - 1, PART, PART + 1, PART * 2, upper] {
         let line = "A".repeat(len);
         let data = published(&line);

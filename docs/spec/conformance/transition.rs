@@ -111,10 +111,10 @@ fn accept(
 }
 
 #[test]
-fn identical_id_does_not_prove_all_grants_are_current() {
+fn identical_id_does_not_prove_the_history_is_current() {
     let bundle = bytes(&fixtures()["contact"]);
     let first = replay(&bundle[..CREATED_END]).unwrap().pin;
-    let latest = replay(&bundle[..ENDS[6]]).unwrap().pin;
+    let latest = replay(&bundle[..ENDS[2]]).unwrap().pin;
     let prepared = Profiles::default();
     let review = Some(Comparison {
         replacing: None,
@@ -130,7 +130,7 @@ fn identical_id_does_not_prove_all_grants_are_current() {
 fn a_lost_owner_key_requires_an_independently_compared_identity() {
     let v = fixtures();
     let bundle = bytes(&v["contact"]);
-    let old = replay(&bundle[..ENDS[6]]).unwrap().pin;
+    let old = replay(&bundle[..ENDS[2]]).unwrap().pin;
     let new = replay(&bytes(&v["bob"])).unwrap().pin;
     let prepared = Profiles::default();
     let replacing = Some(old);
@@ -156,7 +156,8 @@ fn a_lost_owner_key_requires_an_independently_compared_identity() {
 #[test]
 fn independent_replacement_needs_no_old_provider() {
     let bundle = bytes(&fixtures()["contact"]);
-    let old = replay(&bundle[..ENDS[6]]).unwrap().pin;
+    let old = replay(&bundle[..ENDS[1]]).unwrap().pin;
+    let changed = Some(replay(&bundle[..ENDS[2]]).unwrap().pin);
     let saved = Some(old);
     let new = Checkpoint {
         profile: TEST_PROFILE,
@@ -175,7 +176,6 @@ fn independent_replacement_needs_no_old_provider() {
     let approved = Some(review);
     assert!(accept(saved, new, approved, current));
     assert!(!accept(saved, new, None, current));
-    let changed = Some(Checkpoint { sequence: 3, ..old });
     assert!(!accept(changed, new, approved, current));
     for displayed in [
         Checkpoint { profile: I2, ..new },
@@ -208,7 +208,7 @@ fn independent_replacement_needs_no_old_provider() {
 
 #[test]
 fn an_older_format_cannot_replace_an_upgraded_contact() {
-    let original = replay(&bytes(&fixtures()["contact"])[..ENDS[6]])
+    let original = replay(&bytes(&fixtures()["contact"])[..ENDS[2]])
         .unwrap()
         .pin;
     let newer = Checkpoint {
@@ -282,7 +282,7 @@ pub(crate) fn permits(local: &Settings, prepared: &Settings) -> bool {
 fn a_chat_only_change_keeps_unaffected_pins_and_files() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
-    let pin = history::alice(&raw, 7).pin;
+    let pin = history::alice(&raw, 3).pin;
     let mut local = Settings::new();
     let chat = prepare(&local, &[Chat(C2)]).unwrap();
     let file = prepare(&local, &[Document(S2), Archive(A2)]).unwrap();
@@ -291,7 +291,7 @@ fn a_chat_only_change_keeps_unaffected_pins_and_files() {
     assert!(permits(&local, &file));
     assert!(prepare(&local, &[Chat(C2)]).is_none());
     assert!(prepare(&local, &[Chat(TEST_PROFILE)]).is_some());
-    assert_eq!(history::alice(&raw, 7).pin, pin);
+    assert_eq!(history::alice(&raw, 3).pin, pin);
     local.entry(Chat(C2)).or_default().set_blocked(false);
     assert!(!permits(&local, &chat)); // stale even after an explicit false-alarm decision
 }
@@ -305,8 +305,14 @@ fn blocked_archive_does_not_disable_replaying_its_withdrawal() {
     for safe in [Chat(C2), Identity(I2), Archive(TEST_PROFILE), Document(S2)] {
         assert!(prepare(&local, &[safe]).is_some())
     }
-    // The history reader only needs bytes. It never calls a KEM to process a closure.
-    assert!(history::alice(&raw, 10).archives.is_empty());
+    // Processing a private closure needs only I2. It never invokes A2.
+    let v = fixtures();
+    let mut a = permissions::sample(&v, &raw, 1, &["recovery"]);
+    let j = permissions::reference(&v, "recovery");
+    assert!(a.a2(&j).is_some());
+    a.import(&permissions::record(&v, "withdrawRecovery"))
+        .unwrap();
+    assert!(a.a2(&j).is_none());
 }
 
 #[test]

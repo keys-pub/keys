@@ -128,8 +128,8 @@ fn packet(issuer: &[u8], subject: &[u8], opening: &[u8]) -> Vec<u8> {
 fn the_introducer_has_to_be_compared_for_this_scope() {
     let b = bytes(&fixtures()["introduction"]);
     let t = read(&b, || {}).unwrap();
-    assert_eq!(t.sequence, 2);
-    assert_eq!(t.issuer.pin.sequence, 6);
+    assert_eq!(t.sequence, 1);
+    assert_eq!(t.issuer.pin.sequence, 2);
     let rule = Trust {
         issuer: t.issuer.owner,
         directly_compared: true,
@@ -177,11 +177,11 @@ fn a_newer_withdrawal_or_retirement_overrides_an_old_introduction() {
         directly_compared: true,
         scope: "orchard",
     };
-    for seq in [6, 7, 8, 9, 11] {
+    for seq in [2, 3, 4] {
         let current = alice(&raw, seq);
         assert_eq!(
             t.introduced(&current, &t.subject, rule, "orchard", "carol"),
-            seq <= 7
+            seq == 2
         );
     }
     let closed = issue(&bytes(&v["carol"]), 30, 3, &[]);
@@ -192,7 +192,7 @@ fn a_newer_withdrawal_or_retirement_overrides_an_old_introduction() {
         "orchard",
         "carol"
     ));
-    let fork = issue(&raw[..ENDS[4]], 1, 4, &[7; 48]);
+    let fork = issue(&raw[..ENDS[0]], 1, 4, &[7; 48]);
     assert!(!t.introduced(
         &replay(&fork).unwrap(),
         &t.subject,
@@ -206,8 +206,8 @@ fn a_newer_withdrawal_or_retirement_overrides_an_old_introduction() {
 fn the_opaque_opening_must_be_authenticated_before_parsing() {
     let v = fixtures();
     let b = bytes(&v["introduction"]);
-    assert_eq!(b.len(), 39936);
-    for i in [0, 1, 4, 5, 54, ENDS[5] + 5, b.len() - 1, b.len() - 139] {
+    assert_eq!(b.len(), 14462);
+    for i in [0, 1, 4, 5, 54, ENDS[1] + 5, b.len() - 1, b.len() - 139] {
         let mut bad = b.clone();
         bad[i] ^= 1;
         assert!(read(&bad, || panic!("parsed unauthenticated data")).is_none());
@@ -227,10 +227,10 @@ fn a_site_claim_cannot_act_as_an_introduction_and_vice_versa() {
     let b = bytes(&v["introduction"]);
     let t = read(&b, || {}).unwrap();
     let opening = &b[b.len() - 150..]; // 136 + 1 + 7 + 1 + 5
-    let same = issue(&raw[..ENDS[4]], 1, 4, &t.reference);
+    let same = issue(&raw[..ENDS[0]], 1, 4, &t.reference);
     let site = packet(&same, &bytes(&v["carol"]), opening);
     assert!(read(&site, || panic!()).is_none());
-    for (pos, op) in [(6, 4), (6, 5), (6, 9), (8, 9), (8, 10)] {
+    for (pos, op) in [(2, 4), (2, 5), (2, 9), (3, 9), (3, 10)] {
         assert!(replay(&issue(&raw[..ENDS[pos - 1]], 1, op, &t.reference)).is_none());
     }
     let claim = hash(&input(
@@ -245,7 +245,7 @@ fn even_signed_openings_require_canonical_subject_and_scope() {
     let v = fixtures();
     let raw = bytes(&v["contact"]);
     let b = bytes(&v["introduction"]);
-    let from = alice(&raw, 5);
+    let from = alice(&raw, 1);
     let subject = bytes(&v["carol"]);
     let opening = &b[b.len() - 150..];
     for (index, value) in [
@@ -264,8 +264,8 @@ fn even_signed_openings_require_canonical_subject_and_scope() {
         } else {
             value
         };
-        let signed = issue(&raw[..ENDS[4]], 1, 9, &commitment(&from.pin.id, &bad));
+        let signed = issue(&raw[..ENDS[0]], 1, 9, &commitment(&from.pin.id, &bad));
         assert!(read(&packet(&signed, &subject, &bad), || {}).is_none());
     }
-    assert!(read(&packet(&raw[..ENDS[5]], &raw[..ENDS[5]], opening), || {}).is_none());
+    assert!(read(&packet(&raw[..ENDS[1]], &raw[..ENDS[1]], opening), || {}).is_none());
 }
