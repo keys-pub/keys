@@ -6,6 +6,8 @@ When Alice gets a phone, she signs a [private permission](devices.md#private-per
 
 **One identity, two separate decisions.** The owner decides which keys may act. Each MLS conversation decides which of them participate. A withdrawal stops new reliance as each reader learns it. A group Commit changes who receives future messages. Nobody has to publish a device list or sign a second chain.
 
+**Before a large transfer**, Bob can check the [signed document header](messages.md#verify-the-header-first) and the stated size. A receiving peer or spool also controls who may use its resources through a [private upload route](delivery.md). That step is only for network delivery. No additional key is needed to sign or verify a local file.
+
 ## Read in order
 
 | Step | What becomes possible | What the user must add |
@@ -17,9 +19,10 @@ When Alice gets a phone, she signs a [private permission](devices.md#private-per
 | 5. [Enroll and lose a device](devices.md) | Privately grant separate document and chat rights, then withdraw one device. | A fresh signer on each device. Protect owner control independently before relying on recovery. |
 | 6. [Send or keep a file](messages.md) | Deliver a file through a chat, or export a portable Archive. | An accepted conversation for sending. Separate, explicitly selected decryption grants for Archive. |
 | 7. [Two people, three devices](groups.md) | Message offline contacts, admit devices and expand to a group. | A fresh MLS leaf for each admitted device. A single-use package before an offline start. |
-| 8. [Reconnect and recover](reconnect.md) | Compare pending removals even on matching heads. Catch up, reconcile a split or review a fresh join. | Verified evidence, a continuing membership and an independent private route for repair. |
-| 9. [Replace cryptography](transitions.md) | Block a dependency locally or change one purpose independently. | Reviewed software and independent verification wherever trust was lost. |
-| 10. [Build for macOS](macos.md) | Implement workflows in a new Rust core and native Swift frontend. | Tested storage, provider, recovery and user-interface contracts. |
+| 8. [Receive an upload](delivery.md) | Decide before the body and limit denial of service. | For pushes, one privately approved route, a dedicated route key and finite budgets. |
+| 9. [Reconnect and recover](reconnect.md) | Compare pending removals even on matching heads. Catch up, reconcile a split or review a fresh join. | Verified evidence, a continuing membership and an independent private route for repair. |
+| 10. [Replace cryptography](transitions.md) | Block a dependency locally or change one purpose independently. | Reviewed software and independent verification wherever trust was lost. |
+| 11. [Build for macOS](macos.md) | Implement workflows in a new Rust core and native Swift frontend. | Tested storage, provider, recovery and user-interface contracts. |
 
 These chapters specify one design. Layouts, state transitions, limits and rejection rules are requirements for an implementation of this draft. Explanations and examples convey intent. The [executable checks](conformance/README.md) exercise selected requirements. There is no claim of a production implementation, security proof or completed MLS interoperability.
 
@@ -47,16 +50,17 @@ A verified history is the longest unambiguous prefix that a particular reader ha
 
 ## Cryptographic choices
 
-The family is called **Keys.pub Protocol 2**. The four [typed format selectors](transitions.md#format-registry) begin at `02` independently. No compatibility mode, imported authority or migration from earlier draft bytes. Never auto-select a suite offered by a peer.
+The family is called **Keys.pub Protocol 2**. The five [typed format selectors](transitions.md#format-registry) are independent. S3 documents use `03`. I2, C2, A2 and D2 use `02` in their respective contexts. No compatibility mode, imported authority or migration from earlier draft bytes. Never auto-select a suite offered by a peer.
 
 | Purpose | Pinned design | Main tradeoff |
 | --- | --- | --- |
-| I2 identity and durable signing, S2 documents | Pure [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final) with full SHA-384 commitments | Supports a [hardware signing path](devices.md#hardware-and-passkeys). Costs 640 extra public-key bytes and 889 extra signature bytes over ML-DSA-44. |
+| I2 identity and durable signing, S3 documents | Pure [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final) with full SHA-384 commitments | Supports a [hardware signing path](devices.md#hardware-and-passkeys). Costs 640 extra public-key bytes and 889 extra signature bytes over ML-DSA-44. |
 | C2 chat | MLS 1.0, [proposed suite 0x0020](https://datatracker.ietf.org/doc/html/draft-ietf-mls-pq-ciphersuites-09#section-2.9) | One direct and group protocol. Its leaf signatures remain ML-DSA-44, requiring two parameter sets. |
 | A2 Archive and C2 MLS HPKE | [X-Wing](messages.md#suite) combining ML-KEM-768 and X25519, HKDF-SHA384, ChaCha20-Poly1305 | Reuse providers with fresh role-specific keys. Durable recipient keys deliberately lack forward secrecy. |
+| D2 upload admission | ML-DSA-65 over a challenge, scope, exact size and SHA-384 digest | Separate per-route key and a round trip before bulk data. A relay can enforce its own limits without a public device list. |
 | Application identifiers, history and commitments | All 48 bytes of SHA-384 | Larger IDs. A shared hash creates a shared migration dependency. |
 
-[ML-KEM](https://csrc.nist.gov/pubs/fips/203/final) and ML-DSA are standards. The selected hybrid HPKE and post-quantum MLS integrations remain drafts. A2 and C2 share primitive implementations, never secrets. Standard internal hash functions stay intact. This design makes no prediction about the pace of AI or the safety of any primitive forever. A C2-only change need not alter owner pins. Loss of confidence in SHA-384 can affect all four formats and require fresh independent verification.
+[ML-KEM](https://csrc.nist.gov/pubs/fips/203/final) and ML-DSA are standards. The selected hybrid HPKE and post-quantum MLS integrations remain drafts. A2 and C2 share primitive implementations, never secrets. Standard internal hash functions stay intact. This design makes no prediction about the pace of AI or the safety of any primitive forever. A C2-only change need not alter owner pins. Loss of confidence in SHA-384 can affect all five formats and require fresh independent verification.
 
 ### Encoded sizes
 
@@ -71,8 +75,9 @@ The family is called **Keys.pub Protocol 2**. The four [typed format selectors](
 | Claim, Introduce or corresponding public withdrawal | 3,463 |
 | Private A2 certificate / HPKE recipient slot | 4,624 / 1,168 |
 | Private withdrawal of G or J | 3,407 |
-| S2 signature record / C2 credential identity | 5,512 / 3,503 |
+| S3 signature record / C2 credential identity | 5,512 / 3,503 |
 | C2 attachment descriptor | 130 |
+| D2 challenge / signed request / Ready | 82 / 3,439 / 82 |
 | C2 signed offer binding for admission or replacement | 82 |
 
 ## Why these choices
@@ -94,8 +99,8 @@ Use one [typed proof history](history.md) for account claims and introductions, 
 3. After an [interrupted replacement](reconnect.md#interrupted-re-entry), resolve each target independently. Never infer non-installation from silence. Keep spent packages distinct from expired, proven unused packages that were durably cancelled and erased. Never reuse either. Actual device loss requires withdrawal and a fresh grant.
 4. Preserve the [verified membership interval](groups.md#return-after-removal). A newcomer does not acquire earlier history. A [local save](messages.md#saving-after-a-group-change) by an uninterrupted recipient never redistributes a pending file.
 
-This pre-release draft replaces the earlier I2 and C2 examples. It keeps the draft selectors and requires a clean start. Reject old public device and Archive operations. Never reinterpret a previously stored pin, owner signing restriction, permission or MLS state. Probe carries a 56-byte installed point and Reconnect has five operations. Reject unassigned operation `05`. After publication apply the [version rules](transitions.md#format-registry).
+This pre-release draft requires a clean start. S3 puts the signed header first and replaces S2. A2 selects S3 explicitly for signed files. D2 controls network uploads. No suffix reader or automatic fallback. Reject old public device and Archive operations. Never reinterpret a previously stored pin, owner signing restriction, permission or MLS state. Probe carries a 56-byte installed point and Reconnect has five operations. Reject unassigned operation `05`. After publication apply the [version rules](transitions.md#format-registry).
 
 ## Before release
 
-Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Require [signer qualification](history.md#signing-provider-contract), [all-leaf admission checks](groups.md#check-the-whole-tree-before-inviting), bounded shared Welcome storage and [detached handshake validation](reconnect.md#what-the-mls-adapter-must-supply). Keep unsupported workflows disabled. Require private decision exchange on equal heads, interrupted first use of a package, reviewed re-entry after blocked catch-up and a batch in which every affected device consents. Test same-point decision races through durable handoff, interrupted replacements after closure, bounded private disclosure, delayed generations and [key deletion](groups.md#delayed-generations). Keep unattended repair disabled until these conditions are demonstrated.
+Require independent specification and security review, a second history implementation, maintained providers and validated input handling, fuzzing, review of current standards and errata, two interoperating MLS implementations, secure storage and erasure tests, backup and lost-device drills, partition tests with real transports, [admission and load checks](delivery.md#transport-and-limits-of-protection) at the actual first hop, adapter checks on authorized test accounts, hardware and optional passkey recovery tests, and [offline migration rehearsals](transitions.md#required-rehearsal-before-release). Require [signer qualification](history.md#signing-provider-contract), [all-leaf admission checks](groups.md#check-the-whole-tree-before-inviting), bounded shared Welcome storage and [detached handshake validation](reconnect.md#what-the-mls-adapter-must-supply). Keep unsupported workflows disabled. Require private decision exchange on equal heads, interrupted first use of a package, reviewed re-entry after blocked catch-up and a batch in which every affected device consents. Test same-point decision races through durable handoff, interrupted replacements after closure, bounded private disclosure, delayed generations and [key deletion](groups.md#delayed-generations). Keep unattended repair disabled until these conditions are demonstrated.

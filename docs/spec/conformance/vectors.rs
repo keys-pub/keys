@@ -14,9 +14,11 @@ use hpke::{
 use ml_dsa::{Keypair, MlDsa65, Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha384};
+use std::io::Read;
 
 mod chat;
 mod claims;
+mod delivery;
 mod devices;
 mod history;
 mod introductions;
@@ -38,13 +40,15 @@ const PUBLIC_KEY: usize = 1952;
 const SIGNED_HEADER: usize = ID_LEN + 1;
 const SLOT: usize = 1168;
 const TYPED_HEADER: usize = SIGNED_HEADER + 1;
-const TRAILER: usize = TYPED_HEADER + PUBLIC_KEY + ID_LEN + 3 * HASH_LEN + 1 + 8 + SIG;
+const DOCUMENT_HEADER: usize = TYPED_HEADER + PUBLIC_KEY + ID_LEN + 3 * HASH_LEN + 1 + 8 + SIG;
 const CREDENTIAL: usize = TYPED_HEADER + ID_LEN + 2 * HASH_LEN + SIG;
 // Independent registries. Do not treat equal codes as interchangeable.
 const I2: u8 = 2;
-const S2: u8 = 2;
+const S3: u8 = 3;
+const D2: u8 = 2;
 const A2: u8 = 2;
 const C2: u8 = 2;
+const MAX_FILE: u64 = 1 << 36;
 
 fn fixtures() -> Value {
     serde_json::from_str(include_str!("vectors.json")).unwrap()
@@ -169,29 +173,85 @@ fn authorized_signature(
     mode: u8,
     binding: HashBytes,
 ) -> bool {
-    if signed.len() != TRAILER || mode > 1 || (mode == 0 && binding != [0; HASH_LEN]) {
-        return false;
+    permitted_header(state, signed, mode, binding).is_some_and(|manifest| manifest.matches(text))
+}
+
+// A successful header authorizes a bounded read. It says nothing yet about
+// the bytes provided as the original. No parser for the content runs here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Manifest {
+    len: u64,
+    digest: HashBytes,
+}
+
+impl Manifest {
+    // One object per bounded stream. A real reader also stages under a
+    // separate quota and imposes the transport deadline on every read.
+    fn matches(self, mut reader: impl Read) -> bool {
+        self.matches_after(&[], &mut reader)
+    }
+
+    fn matches_after(self, prefix: &[u8], mut reader: impl Read) -> bool {
+        let mut hash = Sha384::new();
+        hash.update(prefix);
+        let mut buf = [0; 8192];
+        let Some(mut left) = self.len.checked_sub(prefix.len() as u64) else {
+            return false;
+        };
+        while left > 0 {
+            let n = left.min(buf.len() as u64) as usize;
+            if reader.read_exact(&mut buf[..n]).is_err() {
+                return false;
+            }
+            hash.update(&buf[..n]);
+            left -= n as u64;
+        }
+        matches!(reader.read(&mut buf[..1]), Ok(0))
+            && HashBytes::from(hash.finalize()) == self.digest
+    }
+}
+
+fn permitted_header(
+    state: &permissions::Authority,
+    signed: &[u8],
+    mode: u8,
+    binding: HashBytes,
+) -> Option<Manifest> {
+    if signed.len() != DOCUMENT_HEADER || mode > 1 || (mode == 0 && binding != [0; HASH_LEN]) {
+        return None;
     }
     let raw = &signed[TYPED_HEADER..TYPED_HEADER + PUBLIC_KEY];
-    let key = Public::decode(&raw.try_into().unwrap());
-    let Some(body) = authenticated(signed, TRAILER, S2, "content", &key) else {
-        return false;
-    };
-    let grant: HashBytes = body[PUBLIC_KEY + ID_LEN..PUBLIC_KEY + ID_LEN + HASH_LEN]
+    let key = Public::decode(&raw.try_into().ok()?);
+    let body = authenticated(signed, DOCUMENT_HEADER, S3, "content", &key)?;
+    let (context, commitment) = body.split_at(body.len() - 8 - HASH_LEN);
+    let grant: HashBytes = context[PUBLIC_KEY + ID_LEN..PUBLIC_KEY + ID_LEN + HASH_LEN]
         .try_into()
-        .unwrap();
-    state.signer(&grant, permissions::DOCUMENT) == Some(raw)
-        && body
-            == [
-                raw,
-                &state.contact.pin.id,
-                &grant,
-                &[mode],
-                &binding,
-                &(text.len() as u64).to_be_bytes(),
-                &hash(text),
-            ]
-            .concat()
+        .ok()?;
+    if state.signer(&grant, permissions::DOCUMENT) != Some(raw)
+        || context != [raw, &state.contact.pin.id, &grant, &[mode], &binding].concat()
+    {
+        return None;
+    }
+    let len = u64::from_be_bytes(commitment[..8].try_into().ok()?);
+    (len <= MAX_FILE).then_some(Manifest {
+        len,
+        digest: commitment[8..].try_into().ok()?,
+    })
+}
+
+fn attached(
+    state: &permissions::Authority,
+    mut stream: impl Read,
+    allowance: u64,
+    still_allowed: impl FnOnce() -> bool,
+) -> bool {
+    let mut header = [0; DOCUMENT_HEADER];
+    if stream.read_exact(&mut header).is_err() {
+        return false;
+    }
+    permitted_header(state, &header, 0, [0; HASH_LEN]).is_some_and(|approved| {
+        approved.len <= allowance && approved.matches(stream) && still_allowed()
+    })
 }
 
 #[test]
@@ -201,7 +261,7 @@ fn direct_and_delegated_documents_use_distinct_grants() {
     let msg = v["message"].as_str().unwrap().as_bytes();
     let direct = bytes(&v["firstSignature"]);
     let mac = bytes(&v["detached"]);
-    assert_eq!(TRAILER, 5512);
+    assert_eq!(DOCUMENT_HEADER, 5512);
     for (n, names, owner_ok, mac_ok) in [
         (1, &[][..], true, false),
         (1, &["mac"], true, true),
@@ -233,14 +293,18 @@ fn document_routing_context_and_original_bytes_are_covered() {
         assert!(!check(&damaged));
     }
     assert!(!check(&original[..5511]));
+    // A correctly signed record from the retired suffix format is still wrong.
+    let mut legacy = original[..DOCUMENT_HEADER - SIG].to_vec();
+    legacy[ID_LEN] = 2;
+    assert!(!check(&sign_test(4, "content", &legacy)));
     // Even with a good signature the signer cannot borrow another device's grant.
-    let mut prefix = original[..TRAILER - SIG].to_vec();
+    let mut prefix = original[..DOCUMENT_HEADER - SIG].to_vec();
     prefix[2050..2098].copy_from_slice(&permissions::reference(&v, "phone"));
     assert!(!check(&sign_test(4, "content", &prefix)));
     assert!(!check(&sign_test(
         4,
         "mls-leaf",
-        &original[..TRAILER - SIG]
+        &original[..DOCUMENT_HEADER - SIG]
     )));
 }
 
@@ -264,27 +328,57 @@ fn encrypted_length(n: usize) -> Option<usize> {
 
 // The same chunk decoder serves both objects. These examples fit in memory.
 fn unseal(blob: &[u8], key: &[u8], binding: &HashBytes, n: usize) -> Option<Vec<u8>> {
-    let count = n.div_ceil(CHUNK).max(1);
     if blob.len() != encrypted_length(n)? {
         return None;
     }
+    read_chunks(blob, key, binding, n, None)
+}
+
+fn read_chunks(
+    mut reader: impl Read,
+    key: &[u8],
+    binding: &HashBytes,
+    n: usize,
+    signed: Option<&permissions::Authority>,
+) -> Option<Vec<u8>> {
+    let count = n.div_ceil(CHUNK).max(1);
     let cipher = ChaCha20Poly1305::new_from_slice(key).ok()?;
+    let mut read_part = |index, last, len: usize| {
+        let mut part = vec![0; len + 16];
+        reader.read_exact(&mut part).ok()?;
+        let (nonce, aad) = chunk_context(binding, index, last);
+        cipher
+            .decrypt(
+                &nonce.into(),
+                Payload {
+                    msg: &part,
+                    aad: &aad,
+                },
+            )
+            .ok()
+    };
+    let approved = if let Some(state) = signed {
+        let header = read_part(0, false, DOCUMENT_HEADER)?;
+        let manifest = permitted_header(state, &header, 1, *binding)?;
+        if manifest.len != n as u64 {
+            return None;
+        }
+        Some(manifest)
+    } else {
+        None
+    };
+    let start = usize::from(approved.is_some());
     let mut plain = Vec::new();
-    for (i, part) in blob.chunks(CHUNK + 16).enumerate() {
-        let (nonce, aad) = chunk_context(binding, i, i + 1 == count);
-        plain.extend(
-            cipher
-                .decrypt(
-                    &nonce.into(),
-                    Payload {
-                        msg: part,
-                        aad: &aad,
-                    },
-                )
-                .ok()?,
-        );
+    for i in 0..count {
+        plain.extend(read_part(
+            start + i,
+            i + 1 == count,
+            (n - plain.len()).min(CHUNK),
+        )?);
     }
-    Some(plain)
+    (reader.read(&mut [0]).ok()? == 0
+        && approved.is_none_or(|manifest| manifest.matches(plain.as_slice())))
+    .then_some(plain)
 }
 
 #[test]
@@ -344,16 +438,16 @@ fn open_archive(
     let len = u64::from_be_bytes(a[7..].try_into().ok()?);
     if &a[..4] != b"KEYS"
         || a[4] != A2
-        || !matches!(flags, 0 | S2)
+        || !matches!(flags, 0 | S3)
         || !(1..=32).contains(&count)
         || len > 1 << 36
     {
         return None;
     }
     let len = usize::try_from(len).ok()?;
-    let n = len.checked_add(usize::from(flags == S2) * TRAILER)?;
+    let overhead = usize::from(flags == S3) * (DOCUMENT_HEADER + 16);
     let (header, blob) = object.split_at_checked(15 + count * SLOT)?;
-    if blob.len() != encrypted_length(n)? {
+    if blob.len() != encrypted_length(len)?.checked_add(overhead)? {
         return None;
     }
     let keys: Vec<_> = header[15..]
@@ -363,13 +457,12 @@ fn open_archive(
         .collect();
     let [key] = keys.as_slice() else { return None };
     let binding = hash(&input("archive", header));
-    let mut plain = unseal(blob, key, &binding, n)?;
-    let (original, trailer) = plain.split_at(len);
-    if flags == S2 && !valid_signature(v, original, trailer, 1, binding) {
-        return None;
+    if flags == 0 {
+        return unseal(blob, key, &binding, len);
     }
-    plain.truncate(len);
-    Some(plain)
+    let contact = bytes(&v["contact"]);
+    let state = permissions::sample(v, &contact, 1, &["mac"]);
+    read_chunks(blob, key, &binding, len, Some(&state))
 }
 
 #[test]
@@ -389,11 +482,19 @@ fn archive_export() {
     let v = fixtures();
     let message = v["message"].as_str().unwrap().as_bytes();
     for (name, flags, seeds, text) in [
-        ("archive", S2, &[18u8, 5, 20][..], message),
+        ("archive", S3, &[18u8, 5, 20][..], message),
         ("emptyArchive", 0, &[18u8][..], &[][..]),
+        ("signedEmpty", S3, &[18u8][..], &[][..]),
     ] {
         let object = bytes(&v[name]);
-        assert_eq!(object.len(), if flags == S2 { 9060 } else { 1199 });
+        assert_eq!(
+            object.len(),
+            match name {
+                "archive" => 9076,
+                "signedEmpty" => 6727,
+                _ => 1199,
+            }
+        );
         assert_eq!(object[5..7], [flags, seeds.len() as u8]);
         let (a, rest) = object.split_at(15);
         for (i, seed) in seeds.iter().enumerate() {
@@ -421,7 +522,16 @@ fn archive_authenticates_header_slots_and_payload() {
     for size in [0, 14, 15, 15 + SLOT, object.len() - 1] {
         reject(&object[..size]);
     }
-    for (i, byte) in [(0, 0), (4, 1), (5, 1), (5, 0), (6, 0), (6, 33), (7, 255)] {
+    for (i, byte) in [
+        (0, 0),
+        (4, 1),
+        (5, 1),
+        (5, 2),
+        (5, 0),
+        (6, 0),
+        (6, 33),
+        (7, 255),
+    ] {
         let mut bad = object.clone();
         bad[i] = byte;
         reject(&bad);
@@ -434,6 +544,8 @@ fn archive_authenticates_header_slots_and_payload() {
         15 + 2 * SLOT - 1,
         15 + 2 * SLOT,
         15 + 3 * SLOT,
+        15 + 3 * SLOT + DOCUMENT_HEADER + 15,
+        15 + 3 * SLOT + DOCUMENT_HEADER + 16,
         object.len() - 1,
     ] {
         let mut bad = object.clone();
@@ -489,22 +601,31 @@ impl Context {
         ))
     }
 
-    fn open(&self, d: &[u8], blob: &[u8], now: u64) -> Option<Vec<u8>> {
+    // Only after C2 authenticates the descriptor and the sending leaf.
+    fn plan(&self, d: &[u8], now: u64) -> Option<Manifest> {
         if d.len() != 82 + HASH_LEN || d[..2] != [C2, 4] {
             return None;
         }
         let len = u64::from_be_bytes(d[34..42].try_into().ok()?);
         let created = u64::from_be_bytes(d[42..50].try_into().ok()?);
-        if len > 1 << 36
+        if len > MAX_FILE
             || created > now.checked_add(300)?
             || now >= created.checked_add(30 * DAY)?
         {
             return None;
         }
-        let binding = self.binding(&d[..50]);
-        if hash(blob) != d[82..] {
+        Some(Manifest {
+            len: len.checked_add(16 * len.div_ceil(CHUNK as u64).max(1))?,
+            digest: d[82..].try_into().ok()?,
+        })
+    }
+
+    fn open(&self, d: &[u8], blob: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.plan(d, now)?.matches(blob) {
             return None;
         }
+        let binding = self.binding(&d[..50]);
+        let len = u64::from_be_bytes(d[34..42].try_into().ok()?);
         unseal(blob, &d[50..82], &binding, len.try_into().ok()?)
     }
 }
@@ -596,4 +717,143 @@ fn file_chunk_boundaries_match_cryptokit() {
             assert!(unseal(&blob, &d[50..82], &binding, size).is_none());
         }
     }
+}
+
+// Build variant headers with published fixture keys so that a policy rejection
+// cannot be mistaken for detecting an invalid signature.
+fn header_for(v: &Value, mode: u8, binding: HashBytes, len: u64, digest: HashBytes) -> Vec<u8> {
+    let original = bytes(&v["detached"]);
+    let prefix = [
+        &original[..2098],
+        &[mode],
+        &binding,
+        &len.to_be_bytes(),
+        &digest,
+    ]
+    .concat();
+    sign_test(4, "content", &prefix)
+}
+
+#[test]
+fn attached_refusal_never_reads_the_document_or_trusts_an_old_trailer() {
+    let v = fixtures();
+    let contact = bytes(&v["contact"]);
+    let live = permissions::sample(&v, &contact, 1, &["mac"]);
+    let closed = permissions::sample(&v, &contact, 1, &["mac", "withdrawMac"]);
+    let msg = v["message"].as_str().unwrap().as_bytes();
+    let header = bytes(&v["detached"]);
+    let mut damaged = header.clone();
+    damaged[DOCUMENT_HEADER - 1] ^= 1;
+    let oversized = header_for(&v, 0, [0; 48], MAX_FILE + 1, hash(msg));
+    let wrong_context = header_for(&v, 1, [1; 48], msg.len() as u64, hash(msg));
+    for (state, signed, cap) in [
+        (&closed, &header, MAX_FILE),
+        (&live, &header, 12),
+        (&live, &oversized, u64::MAX),
+        (&live, &wrong_context, MAX_FILE),
+        (&live, &damaged, MAX_FILE),
+    ] {
+        let file = [signed.as_slice(), msg].concat();
+        let mut stream = file.as_slice();
+        assert!(!attached(state, &mut stream, cap, || panic!(
+            "unauthorized release"
+        )));
+        assert_eq!(stream, msg);
+    }
+    let old = [msg, &header].concat();
+    assert!(!attached(&live, old.as_slice(), MAX_FILE, || true));
+    assert!(!attached(&live, &header[..5511], MAX_FILE, || true));
+}
+
+#[test]
+fn signed_length_digest_eof_and_final_authority_all_gate_release() {
+    let v = fixtures();
+    let contact = bytes(&v["contact"]);
+    let state = permissions::sample(&v, &contact, 1, &["mac"]);
+    let msg = v["message"].as_str().unwrap().as_bytes();
+    let header = bytes(&v["detached"]);
+    let check = |body: &[u8], permitted| {
+        let file = [header.as_slice(), body].concat();
+        attached(&state, file.as_slice(), msg.len() as u64, || permitted)
+    };
+    assert!(check(msg, true));
+    assert!(!check(msg, false));
+    assert!(!check(&msg[..12], true));
+    assert!(!check(&[0; 13], true));
+    assert!(!check(&[msg, b"x"].concat(), true));
+    let empty = header_for(&v, 0, [0; 48], 0, hash(&[]));
+    assert!(attached(&state, empty.as_slice(), 0, || true));
+    let max = header_for(&v, 0, [0; 48], MAX_FILE, hash(msg));
+    assert_eq!(
+        permitted_header(&state, &max, 0, [0; 48]).unwrap().len,
+        MAX_FILE
+    );
+    assert!(!attached(&state, max.as_slice(), MAX_FILE, || true)); // No 64 GiB allocation.
+}
+
+#[test]
+fn signed_archive_checks_the_private_header_in_the_first_authenticated_chunk() {
+    let v = fixtures();
+    let contact = bytes(&v["contact"]);
+    let live = permissions::sample(&v, &contact, 1, &["mac"]);
+    let withdrawn = permissions::sample(&v, &contact, 1, &["withdrawMac", "mac"]);
+    let binding = [77; 48];
+    let msg = vec![7; CHUNK + 1];
+    let seal = |key: &[u8], len, digest| {
+        let cipher = ChaCha20Poly1305::new_from_slice(key).unwrap();
+        let header = header_for(&v, 1, binding, len, digest);
+        let mut blob = Vec::new();
+        for (i, part) in std::iter::once(header.as_slice())
+            .chain(msg.chunks(CHUNK))
+            .enumerate()
+        {
+            let (nonce, aad) = chunk_context(&binding, i, i == 2);
+            blob.extend(
+                cipher
+                    .encrypt(
+                        &nonce.into(),
+                        Payload {
+                            msg: part,
+                            aad: &aad,
+                        },
+                    )
+                    .unwrap(),
+            );
+        }
+        blob
+    };
+    let len = msg.len() as u64;
+    let blob = seal(&[88; 32], len, hash(&msg));
+    let wrong_len = seal(&[89; 32], len + 1, hash(&msg));
+    for (state, body, key) in [(&withdrawn, &blob, [88; 32]), (&live, &wrong_len, [89; 32])] {
+        let mut reader = body.as_slice();
+        assert!(read_chunks(&mut reader, &key, &binding, msg.len(), Some(state)).is_none());
+        assert_eq!(reader, &body[DOCUMENT_HEADER + 16..]);
+    }
+    let wrong_digest = seal(&[90; 32], len, hash(b"not the original"));
+    assert!(read_chunks(
+        wrong_digest.as_slice(),
+        &[90; 32],
+        &binding,
+        msg.len(),
+        Some(&live)
+    )
+    .is_none());
+    assert_eq!(
+        read_chunks(blob.as_slice(), &[88; 32], &binding, msg.len(), Some(&live)),
+        Some(msg)
+    );
+}
+
+#[test]
+fn short_signed_archive_can_be_declined_before_even_one_original_byte() {
+    let v = fixtures();
+    let contact = bytes(&v["contact"]);
+    let state = permissions::sample(&v, &contact, 1, &["withdrawMac"]);
+    let object = bytes(&v["archive"]);
+    let (header, mut unread) = object.split_at(15 + 3 * SLOT);
+    let key = unwrap_slot(&header[..15], &header[15..15 + SLOT], 0, &wing(18)).unwrap();
+    let binding = hash(&input("archive", header));
+    assert!(read_chunks(&mut unread, &key, &binding, 13, Some(&state)).is_none());
+    assert_eq!(unread.len(), 13 + 16);
 }

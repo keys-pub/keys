@@ -67,6 +67,8 @@ reference  = H(D("grant") || P)     // kinds 01 and 02 only
 
 ## Sharing and checking permissions
 
+**Transport privacy.** Keep owner-signed permissions at the endpoints that need them. A [private upload route](delivery.md#one-private-route) uses a separate, independently generated key. No route appears in an owner contact, grant, public proof, or MLS credential. A relay sees neither enrollment nor withdrawal. A peer who receives one grant or a repeated document signer can link that evidence. A group member can see the participating endpoints. Do not promise anonymity.
+
 **First use.** Check the public contact separately. On a confidential authenticated handoff, transfer the exact signed certificate needed, any required custodian and relevant signed withdrawals. For personal use compare the owner’s current [public checkpoint](history.md#comparing-checkpoints), full G or J (64 unpadded Base64url characters), role, rights, custody and current authorization against an independent trusted owner display. Check each required link. Explicitly approve that use only. [Group-only review](groups.md#who-may-send) can authorize a particular roster without granting personal trust. A certificate, a public pin or proof of possession alone is insufficient.
 
 **Later use.** Retain exact evidence, approvals and permanent withdrawals across restarts. A matching contact, unchanged MLS point, old export or restored key never clears them. Record relevant changes under the same lock as the affected releases and advance a protected local revision. Stop stale sends, signatures, invitations, Archive selections and retries before another handoff. Unrelated permissions survive. No reapproval or hidden roster lookup on every message.
@@ -102,6 +104,8 @@ Before granting, check the KEM input and demonstrate one local round trip with t
 Withdraw J to end future use of that Archive key. Withdraw G to end its device rights and all linked Archive permissions. If that device also held a separate secret, withdraw that permission too. Neither action can prevent opening earlier files with a retained secret.
 
 ## Losing a device
+
+Alongside the withdrawal, cancel affected pending transfers and explicitly close that device's upload routes at their receiving hops. Use independent surviving authorization. A relay cannot discover the loss from a contact update. A leaked upload key can spend its remaining route budget but cannot grant document or chat authority. Never make withdrawal conditional on contacting a relay.
 
 **Alice loses her Mac. She still has her phone. Bob is offline.** Alice and Bob have a direct conversation and a group with Carol. Both of Alice's devices had joined each.
 

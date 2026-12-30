@@ -38,7 +38,7 @@ Create head (unpadded Base64url)
 1MWnKEPDykpg1G-VFtRVRC4KCc7STZQwrYaIh5ZTIoSsG93Uz76UKA9BsN2xm6GE
 ```
 
-Verify `firstSignature` against `Hello, Keys!` followed by one LF, 13 bytes. The [S2 document](../messages.md#signed-content) is 5,512 bytes, 2,203 signed prefix bytes followed by the signature. It must name G₀. `detached` signs the same bytes with the Mac. Require its private certificate for attribution. Withdrawing the Mac ends only that signer’s authority. Owner signing remains valid through enrollment and withdrawal until retirement. Neither signature proves time.
+Verify `firstSignature` against `Hello, Keys!` followed by one LF, 13 bytes. The [S3 document header](../messages.md#signed-content) is 5,512 bytes, 2,203 signed prefix bytes followed by the signature. It must name G₀. `detached` signs the same bytes with the Mac. Require its private certificate for attribution. Withdrawing the Mac ends only that signer’s authority. Owner signing remains valid through enrollment and withdrawal until retirement. Neither signature proves time.
 
 ## Alice's public and private records
 
@@ -109,9 +109,25 @@ The [typed constructor](mls/commit.rs) exercises all six Commit classes. The [li
 
 The tests use in-memory state and supply the application approvals. The measured gap and replay behavior exercises the configured provider. The combined retention limits and expiry clock are separate policy tests. A second live device checks each signed removal against its own installed result. This covers a narrow case of the [adapter contract](../reconnect.md#what-the-mls-adapter-must-supply). General receipt-side export, detached verification of arbitrary off-branch trees, proposal references, real handoff transport and persistent crash recovery remain release gates. A staged-object interruption cannot establish platform durability. Before shipping exercise every provider write, transaction failure and restart with the actual storage and policy integration.
 
+## Delivery before data
+
+The [D2 model](delivery.rs) exercises the [admission exchange](../delivery.md#exchange). The Swift generator signs a request over the exact encrypted chat blob with route seed 91. In the saved examples decode the Base64 members of `delivery`. Recompute all hashes and verify the signature over the original bytes. Fresh blobs and hedged signatures vary across runs.
+
+| Field | Expected value |
+| --- | --- |
+| `publicKey` | Independent 1,952-byte uploader key |
+| `challenge` | 82 bytes. D2 and kind `03`, 32 copies of byte 92, 32 copies of byte 93, expiry 1,800,000,120 and local ceiling 4,096 |
+| `request` | 3,439 bytes. First 74 challenge bytes, unsigned big-endian 64-bit count 29, SHA-384 of `blob`, then a 3,309-byte signature over `D("delivery") \|\| request[0:130]` |
+| `ready` | 82 bytes. `02 01`, the exact ticket, then `H(D("ready") \|\| request[0:130])`. Accept only on the issuing channel. |
+| `attachment` | Inside MLS, the original length is 13. One chunk tag makes 29. The last 48 descriptor bytes match the request commitment. |
+
+In the direct document test the signed request covers the entire 5,525-byte object. The request and S3 occupy 8,951 bytes before Ready. Only 13 original bytes follow. Verify the route and the independently approved signer. A withdrawn permission leaves the public contact byte-for-byte identical and denies the delegated operation even after capacity was granted.
+
+The model charges work before cryptography, handles competing reservations, spends challenges once, rejects early data and checks exact EOF, deadlines, dependency revisions, session, authority and the application decision at release. The [contact reader](history.rs) also meters each signature and stops at the first rejected event. The [file reader](vectors.rs) tests refusing a signed header without reading M and stopping after the first authenticated Archive chunk. These are in-memory checks. They do not exercise a real network, authentication stack, storage allocator, clock or proxy. The [deployment tests](../delivery.md#transport-and-limits-of-protection) remain required.
+
 ## Files and migration
 
-The [file checks](vectors.rs) decrypt signed `archive` for recipients 18, 5 and 20 in that order. The 9,060 bytes include one unsigned routing prefix, three slots, the 13-byte message, the Mac's S2 signature and a chunk tag. The prefix is authenticated through HPKE and the header binding. The unsigned zero-length `emptyArchive` is 1,199 bytes including its empty chunk's tag. The descriptor `attachment` authenticates a separate `blob` in the direct group's test context at epoch 7, sent by the phone with message ID 23. `boundaries` covers lengths 0, 1,048,575, 1,048,576 and 1,048,577. File cases include wrong context, wrong slot, modified header, truncated bytes and expiry.
+The [file checks](vectors.rs) decrypt signed `archive` for recipients 18, 5 and 20 in that order. The 9,076 bytes include the 15-byte routing prefix, three slots, the Mac’s 5,528-byte encrypted S3 header and 29 encrypted bytes for the 13-byte message. Refusing the header leaves all 29 bytes unread. The prefix is authenticated through HPKE and the header binding. The unsigned zero-length `emptyArchive` is 1,199 bytes including its empty chunk’s tag. `signedEmpty` is 6,727 bytes including the private header and a separate final empty chunk. The descriptor `attachment` authenticates a separate `blob` in the direct group's test context at epoch 7, sent by the phone with message ID 23. `boundaries` covers lengths 0, 1,048,575, 1,048,576 and 1,048,577. File cases include wrong context, wrong slot, modified header, truncated bytes and expiry.
 
 [Local policy checks](transition.rs) exercise independent format permissions, shared dependencies, revision races, loss of rollback state and independent replacement with the application hash disabled. Code `fe` is an artificial already-reviewed successor in the model. It does not allocate a format or implement a successor primitive.
 

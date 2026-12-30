@@ -54,7 +54,7 @@ head  = H(D("head") || P)
 
 ```
 receive(F, expectedI, R):
-    require 3415 <= len(F) <= 3463
+    require len(F) in {3415, 3463}
     require F[0:48] == expectedI and F[48] == 02
     require permitted(I2) and H(D("identity") || 02 || R) == expectedI
     require exact pinned R if present
@@ -62,6 +62,8 @@ receive(F, expectedI, R):
     require Verify65(R, D("history") || P, signature)
     return authenticated(P[49:], H(D("head") || P))
 ```
+
+Here F is **one small event**, never a whole contact, document or file. The two allowed sizes are exact. The signature position is relative to this event only. [Large documents start with their signed header](messages.md#verify-the-header-first). A [network upload](delivery.md) also needs a separate admission decision.
 
 Before verification allow only fixed routing, bounded framing, public key decoding, cryptographic checks and fixed comparisons. No sequence, predecessor, opcode or opening decoder, logging of body fields or contact mutation may run. A length is no permission to select a semantic operation. Never reserialize the input for verification. Use the same bytes after verification. Signature verification establishes only the candidate key until the owner is compared.
 
@@ -97,7 +99,7 @@ bundle = I[48] || 02 || R[1952] || record[1] || ... || record[n]
 full   = Bech32m("keys", I) || "." || Base64url(bundle[48:])
 ```
 
-The 2,001-byte header carries the candidate key. Require 1–1,024 records and exact EOF, at most 3,550,065 bytes including the header. Never apply the valid start of a failing import. Recompute I, check all signatures and replay the complete bundle before one atomic decision. Recheck the starting state and policy at commit. A truncated export ending on a record boundary may be a valid older history.
+The 2,001-byte header carries the candidate key. Enforce byte and work budgets before accepting a bundle. For each event read its two length bytes, reject every size except 3,415 or 3,463 and charge the signature budget before reading or verifying that frame. Check it before processing the next one. Stop on the first failure or exhausted budget. Never infer an operation from length. Require 1–1,024 records and exact EOF, at most 3,550,065 bytes including the header. Never apply the valid start of a failing import. Recompute I, check all signatures and replay the complete bundle before one atomic decision. Recheck the starting state and policy at commit. A truncated export ending on a record boundary may be a valid older history.
 
 The short ID looks up an exact local contact. The optional full ID carries the entire public bundle. Require exactly one ASCII dot at offset 88 and 7,249–4,733,445 ASCII bytes. Use unpadded canonical [Base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5), no whitespace, exact round trip and the ordinary bundle reader after prepending decoded I. Never fall back to the short form on error. A full ID changes on each public event. It exposes the event kinds, order and linkable commitments. It reveals no device roster. Neither form contains secrets, grants personal trust, proves freshness or triggers network access.
 

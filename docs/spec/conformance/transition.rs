@@ -233,6 +233,8 @@ pub(crate) enum Unit {
     Document(u8),
     Archive(u8),
     Chat(u8),
+    Delivery(u8),
+    Channel,
     Sha384,
     Dsa65,
     Dsa44,
@@ -244,8 +246,9 @@ use Unit::*;
 fn dependencies(kind: Unit) -> Option<Vec<Unit>> {
     let mut result = vec![Identity(I2), Dsa65, Sha384];
     match kind {
+        Delivery(D2) => return Some(vec![kind, Channel, Dsa65, Sha384]),
         Identity(I2) => {}
-        Document(S2) => result.push(kind),
+        Document(S3) => result.push(kind),
         Archive(A2) => result.extend([kind, Hpke, Chunk]),
         Chat(C2) => result.extend([kind, Dsa44, Hpke, Chunk]),
         Chat(TEST_PROFILE) | Archive(TEST_PROFILE) => result.push(kind),
@@ -285,7 +288,7 @@ fn a_chat_only_change_keeps_unaffected_pins_and_files() {
     let pin = history::alice(&raw, 3).pin;
     let mut local = Settings::new();
     let chat = prepare(&local, &[Chat(C2)]).unwrap();
-    let file = prepare(&local, &[Document(S2), Archive(A2)]).unwrap();
+    let file = prepare(&local, &[Document(S3), Archive(A2)]).unwrap();
     local.entry(Chat(C2)).or_default().set_blocked(true);
     assert!(!permits(&local, &chat));
     assert!(permits(&local, &file));
@@ -302,7 +305,7 @@ fn blocked_archive_does_not_disable_replaying_its_withdrawal() {
     let mut local = Settings::new();
     local.entry(Archive(A2)).or_default().set_blocked(true);
     assert!(prepare(&local, &[Archive(A2)]).is_none());
-    for safe in [Chat(C2), Identity(I2), Archive(TEST_PROFILE), Document(S2)] {
+    for safe in [Chat(C2), Identity(I2), Archive(TEST_PROFILE), Document(S3)] {
         assert!(prepare(&local, &[safe]).is_some())
     }
     // Processing a private closure needs only I2. It never invokes A2.
@@ -317,18 +320,18 @@ fn blocked_archive_does_not_disable_replaying_its_withdrawal() {
 
 #[test]
 fn shared_dependency_blocks_cross_registry_boundaries() {
-    let uses = [Identity(I2), Document(S2), Archive(A2), Chat(C2)];
+    let uses = [Identity(I2), Document(S3), Archive(A2), Chat(C2)];
     for (unit, denied) in [
         (Sha384, [true, true, true, true]),
         (Dsa65, [true, true, true, true]),
         (Dsa44, [false, false, false, true]),
         (Chunk, [false, false, true, true]),
         (Hpke, [false, false, true, true]),
-        (Document(S2), [false, true, false, false]),
+        (Document(S3), [false, true, false, false]),
     ] {
         let mut local = Settings::new();
         let prepared = uses.map(|u| prepare(&local, &[u]).unwrap());
-        let signed = prepare(&local, &[Archive(A2), Document(S2)]).unwrap();
+        let signed = prepare(&local, &[Archive(A2), Document(S3)]).unwrap();
         local.entry(unit).or_default().set_blocked(true);
         for (i, u) in uses.iter().enumerate() {
             assert_eq!(prepare(&local, &[*u]).is_none(), denied[i]);
@@ -380,4 +383,28 @@ fn a_stale_restore_cannot_clear_a_protected_block() {
     let restore = |journal: Option<&Settings>| journal.is_some_and(|j| permits(j, &ticket));
     assert!(!restore(Some(&protected)));
     assert!(!restore(None));
+}
+
+#[test]
+fn a_delivery_block_kills_existing_uploads_without_disabling_offline_files() {
+    for dependency in [Delivery(D2), Channel, Sha384, Dsa65] {
+        let mut local = Settings::new();
+        let receipt = prepare(&local, &[Delivery(D2)]).unwrap();
+        let upload = prepare(&local, &[Delivery(D2), Document(S3)]).unwrap();
+        local.entry(dependency).or_default().set_blocked(true);
+        assert!(!permits(&local, &receipt));
+        assert!(!permits(&local, &upload));
+        if matches!(dependency, Channel | Delivery(D2)) {
+            assert!(prepare(&local, &[Document(S3), Archive(A2)]).is_some());
+        }
+        local.entry(dependency).or_default().set_blocked(false);
+        assert!(!permits(&local, &upload));
+    }
+    // An opaque relay has no need to process I2 or C2.
+    let mut local = Settings::new();
+    local.entry(Identity(I2)).or_default().set_blocked(true);
+    assert!(prepare(&local, &[Delivery(D2)]).is_some());
+    assert!(prepare(&local, &[Delivery(D2), Chat(C2)]).is_none());
+    assert!(prepare(&local, &[Delivery(1)]).is_none());
+    assert!(prepare(&local, &[Document(2)]).is_none());
 }
