@@ -73,6 +73,8 @@ fn two_delayed_joins_in_one_founding_batch() {
 fn joint_replacement_keeps_the_successful_device() {
     joint_replacement(true);
 }
+// Both targets missed their founding Welcome. In the interrupted case,
+// one finishes the joint replacement and one has to try again alone.
 fn joint_replacement(interrupted: bool) {
     use openmls::treesync::errors::{LeafNodeValidationError, LifetimeError};
     let all = parties::<3>();

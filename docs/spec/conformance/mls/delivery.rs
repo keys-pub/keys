@@ -160,7 +160,7 @@ fn newer_member_can_sponsor_from_a_shared_point() {
     assert_eq!(shared, point(&bg));
     // Assume authenticated continuity from the checked common point at 2,
     // unavailability of replay, direct approvals and current credentials.
-    // Neither C nor B needs to give C any earlier history for this exercise.
+    // The shared interval starts at C's admission.
     let (new_key, commit, w) = replace_leaf(&mut cg, c, b, &policy);
     step(&a.provider, &mut ag, &commit);
     bg.delete(b.provider.storage()).unwrap();
@@ -179,8 +179,7 @@ fn newer_member_can_sponsor_from_a_shared_point() {
     println!("A and B direct at 1. C joined the expansion at 2. C sponsored B from that shared point after B missed 3. All active at 4, B delivered twice. No epoch-1 chat state was given to C.");
 }
 
-// Reuse the published expired-batch setup through the sponsor's merge.
-// Only one target completes the joint handoff. The other is interrupted.
+// One installed expulsion has a single signed action and two owner outcomes.
 #[test]
 fn one_installed_eviction_can_cover_two_owners() {
     let members = parties::<4>();

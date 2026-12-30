@@ -111,6 +111,28 @@ struct State {
     delivered: bool,
 }
 impl State {
+    // A hold can end without a new MLS point. Its earlier approvals stay
+    // invalid even when every visible field has returned to its old value.
+    fn set_disputed(&mut self, disputed: bool) {
+        if self.disputed == disputed {
+            return;
+        }
+        let Some(next) = self.decision_revision.checked_add(1) else {
+            self.disputed = true;
+            return;
+        };
+        self.disputed = disputed;
+        self.decision_revision = next;
+    }
+
+    // The fixture's durable fields survive restart, the user session does not.
+    fn restart(&self) -> Self {
+        Self {
+            session: None,
+            ..self.clone()
+        }
+    }
+
     fn stage(&mut self, output: Output) -> Approval {
         let a = Approval {
             point: *self.view.points.last().unwrap(),
@@ -260,7 +282,7 @@ fn one_gate_checks_same_tip_decisions_before_each_handoff_and_retry() {
                     2 => {
                         t.withdrawn.insert(DAN);
                     }
-                    3 => t.disputed = true,
+                    3 => t.set_disputed(true),
                     4 => t.contact_revision += 1,
                     5 => t.decision_revision += 1,
                     6 => t.session = None,
@@ -274,6 +296,8 @@ fn one_gate_checks_same_tip_decisions_before_each_handoff_and_retry() {
                 }
                 assert!(!t.release(&approved, 7, retry, Some(299)));
                 // A new local login never removes a substantive hold.
+                let mut t = t.restart();
+                assert!(!t.release(&approved, 7, retry, Some(299)));
                 t.session = Some(8);
                 assert!(!t.release(&approved, 7, retry, Some(299)));
                 assert_eq!(t.release(&approved, 8, retry, Some(299)), condition == 6);
@@ -288,6 +312,36 @@ fn one_gate_checks_same_tip_decisions_before_each_handoff_and_retry() {
             }
         }
     }
+}
+
+#[test]
+fn clearing_a_dispute_after_restart_never_revives_a_local_save() {
+    let mut state = ready();
+    let output = Output {
+        purpose: Use::Save {
+            received: advance(REMOVE).unwrap(),
+            expires: 200,
+        },
+        author: BOB,
+        destination: BOB,
+        bytes: [6; 48],
+    };
+    let old = state.stage(output);
+    assert!(state.clone().release(&old, 7, false, Some(196)));
+    state.set_disputed(true);
+    let mut restored = state.restart();
+    restored.session = Some(8);
+    assert!(!restored.release(&old, 8, false, Some(197)));
+    restored.set_disputed(false);
+    assert!(!restored.release(&old, 8, false, Some(198)));
+    let current = restored.stage(output);
+    assert_eq!(old.point, current.point);
+    assert_ne!(old.decision_revision, current.decision_revision);
+    assert!(restored.release(&current, 8, false, Some(199)));
+
+    state.decision_revision = u64::MAX;
+    state.set_disputed(false);
+    assert!(state.disputed);
 }
 
 #[test]
@@ -326,11 +380,13 @@ fn saved_files_stay_private_to_the_original_membership() {
     let bad = s.stage(save(EVE));
     assert!(!s.release(&bad, 7, false, Some(199)));
     let permitted = s.stage(save(BOB));
-    assert!(!s.release(&permitted, 7, false, Some(200)));
-    assert!(!s.release(&permitted, 7, false, None));
-    s.disputed = true;
+    assert!(!s.clone().release(&permitted, 7, false, Some(200)));
+    assert!(!s.clone().release(&permitted, 7, false, None));
+    s.set_disputed(true);
     assert!(!s.release(&permitted, 7, false, Some(199)));
-    s.disputed = false;
+    s.set_disputed(false);
+    assert!(!s.release(&permitted, 7, false, Some(199)));
+    let permitted = s.stage(save(BOB));
     let mut after = s.clone();
     assert!(s.release(&permitted, 7, false, Some(199)));
     assert!(!s.release(&permitted, 7, true, Some(199)));

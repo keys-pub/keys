@@ -336,6 +336,8 @@ fn accept<'a>(
     channel: Channel,
     entries: &mut [Reserved],
     current: &Offer,
+    parent: &[E],
+    kind: u8,
     verify: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Option<&'a [u8]> {
     let (nonce, raw) = wire::acceptance(frame)?;
@@ -349,7 +351,7 @@ fn accept<'a>(
     if matches.next().is_some()
         || only.used
         || only.offer.encode()? != current.encode()?
-        || only.offer.binding()? != verify(raw)?
+        || !current.valid(parent, kind, &verify(raw)?)
     {
         return None;
     }
@@ -381,7 +383,7 @@ fn acceptance_needs_one_exact_approved_offer_on_the_verified_channel() {
         assert_eq!(frame.len(), 65602);
         let verify = |b: &[u8]| if b == raw { o.binding() } else { None };
         let read = |m: &[u8], route: Channel, reservations: &mut [Reserved], now: &Offer| {
-            accept(m, route, reservations, now, verify).is_some()
+            accept(m, route, reservations, now, &MEMBERS, 1, verify).is_some()
         };
         let mut live = [current.clone()];
         let mut stale = o.clone();
@@ -416,7 +418,22 @@ fn acceptance_needs_one_exact_approved_offer_on_the_verified_channel() {
         let mut extra = frame.clone();
         extra.push(0);
         assert!(wire::acceptance(&extra).is_none() && wire::acceptance(&frame[..66]).is_none());
-        assert!(accept(&frame, channel, &mut live, &o, |_| Some(vec![1; 82])).is_none());
+        assert!(
+            accept(&frame, channel, &mut live, &o, &MEMBERS, 1, |_| Some(
+                vec![1; 82]
+            ))
+            .is_none()
+        );
+        // Matching bytes alone cannot authorize the wrong kind of chat.
+        let mut invalid = current.clone();
+        invalid.offer.result_kind = 0;
+        let offer = invalid.offer.clone();
+        assert!(
+            accept(&frame, channel, &mut [invalid], &offer, &MEMBERS, 1, |_| {
+                offer.binding()
+            })
+            .is_none()
+        );
         assert!(read(&frame, channel, &mut live, &o));
         assert!(!read(&frame, channel, &mut live, &o));
     }
